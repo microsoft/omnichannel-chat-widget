@@ -55,5 +55,5 @@ export const registerTelemetryLoggers = (props: ILiveChatWidgetProps, dispatch: 
 
         dispatch({ type: LiveChatWidgetActionType.SET_TELEMETRY_DATA, payload: telemetryData });
     }
-    RegisterLoggers();
+    return RegisterLoggers();
 };
