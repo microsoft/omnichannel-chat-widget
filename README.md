@@ -15,6 +15,7 @@
 1. [Introduction](#introduction)
 1. [Installation](#installation)
 1. [Example Usage](#example-usage)
+1. [Bot authentication and the sign-in card](#bot-authentication-and-the-sign-in-card)
 1. [Components](#components)
 1. [See Also](#see-also)
 
@@ -41,10 +42,13 @@ Pushes to `main` publish prerelease versions with the npm tag `latest`. Producti
 
 Official versions receive support for 12 months after the release date.
 
+_**Known issue:**_ Chat SDK versions earlier than `1.11.6` can start duplicate conversations when `startChat()` is called again before the previous call is complete. Chat Widget `1.8.1` and earlier can use these versions. Upgrade the Chat SDK to `1.11.8` or later. See [Duplicate conversations with Chat SDK versions before 1.11.6](docs/KNOWN_ISSUE_CONCURRENT_STARTCHAT.md).
+
 ### Chat Widget
 
 | Version | Docs | Release Date | End of Support |
 | -- | -- | -- | -- |
+| 2.0.1 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/w-v2.0.1) | 2026-10-05 | 2027-10-05 |
 | 2.0.0 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/w-v2.0.0) | 2026-08-18 | 2027-08-18 |
 | 1.8.7 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/w-v1.8.7) | 2026-01-26 | 2027-01-26 |
 | 1.8.6 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/w-v1.8.6) | 2026-01-25 | 2027-01-25 |
@@ -139,6 +143,10 @@ render();
 A javascript sample widget can be found in this repo [here](https://github.com/microsoft/omnichannel-chat-widget/tree/main/chat-widget/samples/javascript-sample). To build it, do ```yarn build-sample``` or ```yarn build-sample:dev``` from chat-widget project root.
 
 A typescript sample widget can be found [here](https://github.com/microsoft/omnichannel-chat-widget/tree/main/chat-widget/samples/typescript-sample). To build it, do ```yarn install``` then ```yarn build``` then ```yarn start``` from typescript sample project root. See [Create LiveChatWidget with Webpack5 and TypeScript](https://github.com/microsoft/omnichannel-chat-widget/blob/main/docs/BuildingUsingWebpack5.md) for additional typescript sample project resources.
+
+## Bot authentication and the sign-in card
+
+To control the bot sign-in card with `webChatContainerProps.botAuthConfig` (including `fallbackShowSignInCard`), see [Bot authentication and the sign-in card](chat-widget/README.md#bot-authentication-and-the-sign-in-card) in the chat-widget package README.
 
 ## Components
 
