@@ -695,7 +695,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         //Confirmation pane dismissing through OK option, so proceed with end chat
         if (state.domainStates.confirmationState === ConfirmationState.Ok) {
             const inMemoryState = executeReducer(state, { type: LiveChatWidgetActionType.GET_IN_MEMORY_STATE, payload: null });
-            // Permission may have changed while the confirmation was open.
+            // A stale confirmation must not end a live persistent chat.
             if (minimizePersistentChatOnClose(inMemoryState, dispatch)) {
                 return;
             }

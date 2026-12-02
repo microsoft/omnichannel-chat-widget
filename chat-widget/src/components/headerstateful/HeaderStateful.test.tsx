@@ -92,7 +92,7 @@ describe("HeaderStateful Component", () => {
     });
 
     describe("Persistent Close", () => {
-        const persistentState = (allowEnd?: boolean | string, featureEnabled?: boolean | string): ILiveChatWidgetContext => ({
+        const persistentState = (v3AllowEnd?: boolean | string, v3FeatureEnabled?: boolean | string): ILiveChatWidgetContext => ({
             ...createMockState(),
             domainStates: {
                 ...createMockState().domainStates,
@@ -100,10 +100,10 @@ describe("HeaderStateful Component", () => {
                 liveChatConfig: {
                     LiveWSAndLiveChatEngJoin: {
                         msdyn_conversationmode: ConversationMode.Persistent,
-                        msdyn_enablecustomerclosepersistentchat: allowEnd
+                        msdyn_enablecustomerclosepersistentchat: v3AllowEnd
                     },
                     LcwFcbConfiguration: {
-                        lcwPersistentChatCustomerEndEnabled: featureEnabled
+                        lcwPersistentChatCustomerEndEnabled: v3FeatureEnabled
                     }
                 }
             },
@@ -120,9 +120,11 @@ describe("HeaderStateful Component", () => {
             [undefined, undefined],
             [false, true],
             [true, false],
-            ["false", "true"]
-        ])("minimizes without confirmation or teardown when customer End is disabled (%p, %p)", async (allowEnd, featureEnabled) => {
-            const state = persistentState(allowEnd, featureEnabled);
+            ["false", "true"],
+            [true, true],
+            ["true", "true"]
+        ])("minimizes without confirmation or teardown regardless of v3-only flags (%p, %p)", async (v3AllowEnd, v3FeatureEnabled) => {
+            const state = persistentState(v3AllowEnd, v3FeatureEnabled);
             mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
             render(<HeaderStateful endChat={mockEndChat} />);
 
@@ -135,27 +137,11 @@ describe("HeaderStateful Component", () => {
             expect(mockEndChat).not.toHaveBeenCalled();
         });
 
-        it("retains End confirmation when both permission gates are enabled", async () => {
-            mockUseChatContextStore.mockReturnValue([persistentState("true", true), mockDispatch]);
-            render(<HeaderStateful endChat={mockEndChat} />);
-
-            await act(async () => screen.getByTestId("close-button").click());
-
-            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: true });
-            expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
-        });
-
-        it("discards a stale confirmation when customer End permission is revoked", async () => {
-            mockUseChatContextStore.mockReturnValue([persistentState(true, true), mockDispatch]);
-            const { rerender } = render(<HeaderStateful endChat={mockEndChat} />);
-            await act(async () => screen.getByTestId("close-button").click());
-            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: true });
-
-            const state = persistentState(false, true);
+        it("discards a stale confirmation instead of ending a live persistent chat", async () => {
+            const state = persistentState(true, true);
             state.domainStates.confirmationState = ConfirmationState.Ok;
             mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
-            rerender(<HeaderStateful endChat={mockEndChat} />);
-            mockDispatch.mockClear();
+            render(<HeaderStateful endChat={mockEndChat} />);
             await act(async () => screen.getByTestId("close-button").click());
 
             expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.NotSet });

@@ -24,7 +24,6 @@ import { defaultWebChatContainerStatefulProps } from "../../webchatcontainerstat
 import { executeReducer } from "../../../contexts/createReducer";
 import { isPersistentEnabled } from "./reconnectChatHelper";
 import { uuidv4 } from "@microsoft/omnichannel-chat-sdk";
-import { canCustomerEndPersistentChat } from "./persistentChatClose";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const prepareEndChat = async (props: ILiveChatWidgetProps, facadeChatSDK: FacadeChatSDK, state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, setWebChatStyles: any, adapter: any) => {
@@ -105,7 +104,7 @@ const prepareEndChat = async (props: ILiveChatWidgetProps, facadeChatSDK: Facade
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const commonParams: [ILiveChatWidgetProps, FacadeChatSDK, ILiveChatWidgetContext, Dispatch<ILiveChatWidgetAction>, any, any, any] = [props, facadeChatSDK, state, dispatch, setAdapter, setWebChatStyles, adapter];
 
-        if (persistentEnabled && endedByCustomer && !canCustomerEndPersistentChat(chatConfig)) {
+        if (persistentEnabled && endedByCustomer) {
             await endChat(...commonParams, true, false, true);
         } else {
             await endChat(...commonParams, false, true, true);

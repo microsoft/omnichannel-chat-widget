@@ -1,21 +1,14 @@
 import { ConfirmationState, ConversationEndEntity, ConversationMode } from "../../../common/Constants";
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import type { Dispatch } from "react";
-import type { ExtendedChatConfig } from "../../webchatcontainerstateful/interfaces/IExtendedChatConffig";
 import type { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
 import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 
-type PersistentChatConfig = Pick<ExtendedChatConfig, "LiveWSAndLiveChatEngJoin" | "LcwFcbConfiguration">;
-
-export const canCustomerEndPersistentChat = (config: PersistentChatConfig | undefined): boolean =>
-    config?.LiveWSAndLiveChatEngJoin?.msdyn_enablecustomerclosepersistentchat?.toString().toLowerCase() === "true" &&
-    config?.LcwFcbConfiguration?.lcwPersistentChatCustomerEndEnabled?.toString().toLowerCase() === "true";
-
 export const minimizePersistentChatOnClose = (state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>): boolean => {
     const config = state.domainStates.liveChatConfig;
+    // Customer End is v3-only; v2 Close must keep a live persistent conversation active.
     if (config?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode?.toString() !== ConversationMode.Persistent ||
-        canCustomerEndPersistentChat(config) ||
         state.appStates.conversationState !== ConversationState.Active ||
         state.appStates.conversationEndedBy !== ConversationEndEntity.NotSet ||
         state.appStates.chatDisconnectEventReceived ||

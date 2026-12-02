@@ -31,12 +31,12 @@ describe("persistent chat confirmation", () => {
         jest.clearAllMocks();
     });
 
-    it.each([true, false])("rechecks customer End permission (%p) before terminal state or telemetry", async (allowed) => {
+    it.each([undefined, false, true, "true"])("does not end live persistent chat even when v3-only customer End is %p", async (v3AllowEnd) => {
         const dispatch = jest.fn();
         const chatConfig = {
             LiveWSAndLiveChatEngJoin: {
                 msdyn_conversationmode: ConversationMode.Persistent,
-                msdyn_enablecustomerclosepersistentchat: true
+                msdyn_enablecustomerclosepersistentchat: v3AllowEnd
             },
             LcwFcbConfiguration: { lcwPersistentChatCustomerEndEnabled: true }
         };
@@ -52,20 +52,13 @@ describe("persistent chat confirmation", () => {
         } as ILiveChatWidgetContext;
         const useStore = useChatContextStore as jest.MockedFunction<typeof useChatContextStore>;
         useStore.mockReturnValue([state, dispatch]);
-        const { rerender } = render(<ConfirmationPaneStateful />);
-        chatConfig.LiveWSAndLiveChatEngJoin.msdyn_enablecustomerclosepersistentchat = allowed;
-        rerender(<ConfirmationPaneStateful />);
+        render(<ConfirmationPaneStateful />);
 
         await act(async () => screen.getByRole("button", { name: "Confirm" }).click());
 
-        if (allowed) {
-            expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.Ok });
-            expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
-        } else {
-            expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
-            expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.NotSet });
-            expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.Ok });
-            expect(TelemetryHelper.logActionEvent).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.ConversationEndedByCustomer }));
-        }
+        expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+        expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.NotSet });
+        expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.Ok });
+        expect(TelemetryHelper.logActionEvent).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.ConversationEndedByCustomer }));
     });
 });

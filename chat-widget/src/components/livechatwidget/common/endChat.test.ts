@@ -3,16 +3,7 @@
 import { LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
-import { chatSDKStateCleanUp, prepareEndChat } from "./endChat";
-import { ConfirmationState, ConversationEndEntity, ConversationMode } from "../../../common/Constants";
-import { ConversationState } from "../../../contexts/common/ConversationState";
-import type { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
-import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
-import type { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
-import { executeReducer } from "../../../contexts/createReducer";
-import { getConversationDetailsCall } from "../../../common/utils";
-import { getPostChatContext, initiatePostChat } from "./renderSurveyHelpers";
-import { isPersistentEnabled } from "./reconnectChatHelper";
+import { chatSDKStateCleanUp } from "./endChat";
 
 jest.mock("@microsoft/omnichannel-chat-sdk", () => ({
     uuidv4: jest.fn(() => "new-request-id")
@@ -83,52 +74,6 @@ const createChatSDK = (conversation: any = null): any => ({
     chatToken: { chatId: "old-chat-id" },
     reconnectId: "old-reconnect-id",
     conversation
-});
-
-describe("confirmed persistent End", () => {
-    beforeEach(() => {
-        jest.clearAllMocks();
-    });
-
-    it("ends the SDK conversation and displays post-chat when customer End is allowed", async () => {
-        const props = {
-            chatConfig: {
-                LiveWSAndLiveChatEngJoin: {
-                    msdyn_conversationmode: ConversationMode.Persistent,
-                    msdyn_enablecustomerclosepersistentchat: true
-                },
-                LcwFcbConfiguration: { lcwPersistentChatCustomerEndEnabled: true }
-            }
-        } as ILiveChatWidgetProps;
-        const state = {
-            domainStates: { confirmationState: ConfirmationState.Ok },
-            appStates: {
-                conversationState: ConversationState.Active,
-                conversationEndedBy: ConversationEndEntity.Customer,
-                chatDisconnectEventReceived: false
-            }
-        } as ILiveChatWidgetContext;
-        const sdk = { conversation: {}, isVoiceVideoCallingEnabled: () => false };
-        const facade = {
-            getChatSDK: () => sdk,
-            endChat: jest.fn().mockResolvedValue(undefined),
-            destroy: jest.fn()
-        };
-        const adapter = { end: jest.fn() };
-        const dispatch = jest.fn();
-        const postChat = { survey: "configured" };
-        (isPersistentEnabled as jest.Mock).mockReturnValue(true);
-        (executeReducer as jest.Mock).mockReturnValue(state);
-        (getConversationDetailsCall as jest.Mock).mockResolvedValue({ canRenderPostChat: "true" });
-        (getPostChatContext as jest.Mock).mockResolvedValue(postChat);
-
-        await prepareEndChat(props, facade as unknown as FacadeChatSDK, state, dispatch, jest.fn(), jest.fn(), adapter);
-
-        expect(facade.endChat).toHaveBeenCalledWith({ isSessionEnded: false });
-        expect(initiatePostChat).toHaveBeenCalledWith(props, { canRenderPostChat: "true" }, state, dispatch, postChat);
-        expect(adapter.end).not.toHaveBeenCalled();
-        expect(TelemetryHelper.logActionEvent).not.toHaveBeenCalledWith(LogLevel.ERROR, expect.anything());
-    });
 });
 
 describe("chatSDKStateCleanUp", () => {
