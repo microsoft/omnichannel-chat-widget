@@ -63,19 +63,15 @@ export const HeaderStateful = (props: IHeaderStatefulParams) => {
             });
         },
         onCloseClick: async () => {
+            if (minimizePersistentChatOnClose(state, dispatch)) {
+                return;
+            }
+
             TelemetryHelper.logActionEventToAllTelemetry(LogLevel.INFO, {
                 Event: TelemetryEvent.HeaderCloseButtonClicked,
                 Description: "Header Close action started.",
                 CustomProperties: { ConversationStage: ConversationStage.ConversationEnd }
             });
-
-            if (minimizePersistentChatOnClose(state, dispatch)) {
-                TelemetryHelper.logActionEventToAllTelemetry(LogLevel.INFO, {
-                    Event: TelemetryEvent.CloseChatActionCompleted,
-                    Description: "Persistent chat minimized without ending the conversation."
-                });
-                return;
-            }
 
             if (localConfirmationPaneState.current !== ConfirmationState.Ok) {
                 dispatch({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: true });

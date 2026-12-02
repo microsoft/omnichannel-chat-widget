@@ -9,6 +9,10 @@ import { ConfirmationState, ConversationEndEntity, ConversationMode } from "../.
 import { HeaderStateful } from "./HeaderStateful";
 import { ILiveChatWidgetContext } from "../../contexts/common/ILiveChatWidgetContext";
 import { LiveChatWidgetActionType } from "../../contexts/common/LiveChatWidgetActionType";
+import { BroadcastEvent, TelemetryEvent } from "../../common/telemetry/TelemetryConstants";
+import { BroadcastService } from "@microsoft/omnichannel-chat-components";
+import { TelemetryHelper } from "../../common/telemetry/TelemetryHelper";
+import { executeReducer } from "../../contexts/createReducer";
 import React from "react";
 import useChatAdapterStore from "../../hooks/useChatAdapterStore";
 import useChatContextStore from "../../hooks/useChatContextStore";
@@ -17,12 +21,14 @@ import useChatContextStore from "../../hooks/useChatContextStore";
 jest.mock("../../hooks/useChatContextStore");
 jest.mock("../../hooks/useChatAdapterStore");
 jest.mock("../../common/telemetry/TelemetryHelper");
+jest.mock("../../contexts/createReducer");
 jest.mock("../../common/utils", () => ({
     createTimer: () => ({ milliSecondsElapsed: 100 })
 }));
 
 // Mock the Header component to capture its props and simulate user interactions
 jest.mock("@microsoft/omnichannel-chat-components", () => ({
+    BroadcastService: { postMessage: jest.fn() },
     Header: ({ controlProps }: any) => {
         return (
             <div role="banner" data-testid="header">
@@ -85,6 +91,7 @@ describe("HeaderStateful Component", () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockUseChatAdapterStore.mockReturnValue([mockAdapter, jest.fn()]);
+        (executeReducer as jest.Mock).mockImplementation((state: ILiveChatWidgetContext) => state);
     });
 
     afterEach(() => {
@@ -135,6 +142,8 @@ describe("HeaderStateful Component", () => {
             expect(mockDispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LiveChatWidgetActionType.SET_CONVERSATION_ENDED_BY }));
             expect(mockDispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE }));
             expect(mockEndChat).not.toHaveBeenCalled();
+            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledWith(expect.anything(),
+                expect.objectContaining({ Event: TelemetryEvent.HeaderMinimizeButtonClicked }));
         });
 
         it("discards a stale confirmation instead of ending a live persistent chat", async () => {
@@ -148,6 +157,52 @@ describe("HeaderStateful Component", () => {
             expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: false });
             expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
             expect(mockEndChat).not.toHaveBeenCalled();
+        });
+
+        it("notifies the popout host without tearing down the live persistent chat", async () => {
+            const state = persistentState();
+            state.appStates.hideStartChatButton = true;
+            mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(BroadcastService.postMessage).toHaveBeenCalledWith({ eventName: BroadcastEvent.CloseChat });
+            expect(mockEndChat).not.toHaveBeenCalled();
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+        });
+
+        it.each([
+            { chatDisconnectEventReceived: true },
+            { conversationEndedBy: ConversationEndEntity.Agent }
+        ])("uses fresh terminal state instead of the rendered live state for %p", async (appStates) => {
+            const state = persistentState();
+            state.domainStates.confirmationState = ConfirmationState.Ok;
+            mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+            (executeReducer as jest.Mock).mockReturnValue({
+                ...state,
+                appStates: { ...state.appStates, ...appStates }
+            });
+
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(mockEndChat).toHaveBeenCalledWith(mockAdapter, true, false, true);
+            expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+        });
+
+        it("reports persistent Close as minimize without conversation-end telemetry", async () => {
+            mockUseChatContextStore.mockReturnValue([persistentState(), mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledWith(expect.anything(),
+                expect.objectContaining({ Event: TelemetryEvent.MinimizeChatActionCompleted }));
+            expect(TelemetryHelper.logActionEventToAllTelemetry).not.toHaveBeenCalledWith(expect.anything(),
+                expect.objectContaining({ Event: TelemetryEvent.HeaderCloseButtonClicked }));
+            expect(TelemetryHelper.logActionEventToAllTelemetry).not.toHaveBeenCalledWith(expect.anything(),
+                expect.objectContaining({ Event: TelemetryEvent.CloseChatActionCompleted }));
         });
 
         it("preserves confirmation for nonpersistent chat", async () => {
@@ -181,7 +236,6 @@ describe("HeaderStateful Component", () => {
         it.each([ConversationState.InActive, ConversationState.Postchat])("keeps terminal Close cleanup for state %p", async (conversationState) => {
             const state = persistentState();
             state.appStates.conversationState = conversationState;
-            state.appStates.conversationEndedBy = ConversationEndEntity.Agent;
             state.domainStates.confirmationState = ConfirmationState.Ok;
             mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
             render(<HeaderStateful endChat={mockEndChat} />);

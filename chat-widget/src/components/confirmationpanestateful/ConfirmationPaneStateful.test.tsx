@@ -9,8 +9,10 @@ import { TelemetryHelper } from "../../common/telemetry/TelemetryHelper";
 import { TelemetryEvent } from "../../common/telemetry/TelemetryConstants";
 import ConfirmationPaneStateful from "./ConfirmationPaneStateful";
 import useChatContextStore from "../../hooks/useChatContextStore";
+import { executeReducer } from "../../contexts/createReducer";
 
 jest.mock("../../hooks/useChatContextStore");
+jest.mock("../../contexts/createReducer");
 jest.mock("../../common/telemetry/TelemetryHelper");
 jest.mock("../dimlayer/DimLayer", () => ({ DimLayer: () => null }));
 jest.mock("../../common/utils", () => ({
@@ -26,6 +28,10 @@ jest.mock("@microsoft/omnichannel-chat-components", () => ({
 }));
 
 describe("persistent chat confirmation", () => {
+    beforeEach(() => {
+        (executeReducer as jest.Mock).mockImplementation((state: ILiveChatWidgetContext) => state);
+    });
+
     afterEach(() => {
         cleanup();
         jest.clearAllMocks();
@@ -60,5 +66,52 @@ describe("persistent chat confirmation", () => {
         expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.NotSet });
         expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.Ok });
         expect(TelemetryHelper.logActionEvent).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.ConversationEndedByCustomer }));
+        expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledWith(expect.anything(),
+            expect.objectContaining({ Event: TelemetryEvent.HeaderMinimizeButtonClicked }));
+    });
+
+    it("preserves ordinary chat confirmation and customer-ended telemetry", async () => {
+        const dispatch = jest.fn();
+        const state = {
+            domainStates: { confirmationState: ConfirmationState.NotSet },
+            appStates: {
+                conversationState: ConversationState.Active,
+                conversationEndedBy: ConversationEndEntity.NotSet
+            }
+        } as ILiveChatWidgetContext;
+        (useChatContextStore as jest.Mock).mockReturnValue([state, dispatch]);
+        render(<ConfirmationPaneStateful />);
+
+        await act(async () => screen.getByRole("button", { name: "Confirm" }).click());
+
+        expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.Ok });
+        expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+        expect(TelemetryHelper.logActionEvent).toHaveBeenCalledWith(expect.anything(),
+            expect.objectContaining({ Event: TelemetryEvent.ConversationEndedByCustomer }));
+    });
+
+    it("does not minimize when a disconnect arrives after rendering the confirmation", async () => {
+        const dispatch = jest.fn();
+        const state = {
+            domainStates: {
+                confirmationState: ConfirmationState.NotSet,
+                liveChatConfig: { LiveWSAndLiveChatEngJoin: { msdyn_conversationmode: ConversationMode.Persistent } }
+            },
+            appStates: {
+                conversationState: ConversationState.Active,
+                conversationEndedBy: ConversationEndEntity.NotSet
+            }
+        } as ILiveChatWidgetContext;
+        (useChatContextStore as jest.Mock).mockReturnValue([state, dispatch]);
+        render(<ConfirmationPaneStateful />);
+        (executeReducer as jest.Mock).mockReturnValue({
+            ...state,
+            appStates: { ...state.appStates, chatDisconnectEventReceived: true }
+        });
+
+        await act(async () => screen.getByRole("button", { name: "Confirm" }).click());
+
+        expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.Ok });
+        expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
     });
 });

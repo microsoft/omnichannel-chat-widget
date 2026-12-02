@@ -694,9 +694,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     useEffect(() => {
         //Confirmation pane dismissing through OK option, so proceed with end chat
         if (state.domainStates.confirmationState === ConfirmationState.Ok) {
-            const inMemoryState = executeReducer(state, { type: LiveChatWidgetActionType.GET_IN_MEMORY_STATE, payload: null });
             // A stale confirmation must not end a live persistent chat.
-            if (minimizePersistentChatOnClose(inMemoryState, dispatch)) {
+            if (minimizePersistentChatOnClose(state, dispatch)) {
                 return;
             }
             dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_ENDED_BY, payload: ConversationEndEntity.Customer });
