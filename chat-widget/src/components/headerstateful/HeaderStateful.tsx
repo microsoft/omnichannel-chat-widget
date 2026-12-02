@@ -15,6 +15,7 @@ import { LiveChatWidgetActionType } from "../../contexts/common/LiveChatWidgetAc
 import { TelemetryHelper } from "../../common/telemetry/TelemetryHelper";
 import { createTimer } from "../../common/utils";
 import { defaultOutOfOfficeHeaderStyleProps } from "./common/styleProps/defaultOutOfOfficeHeaderStyleProps";
+import { minimizePersistentChatOnClose } from "../livechatwidget/common/persistentChatClose";
 import useChatAdapterStore from "../../hooks/useChatAdapterStore";
 import useChatContextStore from "../../hooks/useChatContextStore";
 
@@ -67,6 +68,14 @@ export const HeaderStateful = (props: IHeaderStatefulParams) => {
                 Description: "Header Close action started.",
                 CustomProperties: { ConversationStage: ConversationStage.ConversationEnd }
             });
+
+            if (minimizePersistentChatOnClose(state, dispatch)) {
+                TelemetryHelper.logActionEventToAllTelemetry(LogLevel.INFO, {
+                    Event: TelemetryEvent.CloseChatActionCompleted,
+                    Description: "Persistent chat minimized without ending the conversation."
+                });
+                return;
+            }
 
             if (localConfirmationPaneState.current !== ConfirmationState.Ok) {
                 dispatch({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: true });

@@ -5,6 +5,7 @@ import "@testing-library/jest-dom";
 import { act, cleanup, render, screen } from "@testing-library/react";
 
 import { ConversationState } from "../../contexts/common/ConversationState";
+import { ConfirmationState, ConversationEndEntity, ConversationMode } from "../../common/Constants";
 import { HeaderStateful } from "./HeaderStateful";
 import { ILiveChatWidgetContext } from "../../contexts/common/ILiveChatWidgetContext";
 import { LiveChatWidgetActionType } from "../../contexts/common/LiveChatWidgetActionType";
@@ -88,6 +89,122 @@ describe("HeaderStateful Component", () => {
 
     afterEach(() => {
         cleanup();
+    });
+
+    describe("Persistent Close", () => {
+        const persistentState = (allowEnd?: boolean | string, featureEnabled?: boolean | string): ILiveChatWidgetContext => ({
+            ...createMockState(),
+            domainStates: {
+                ...createMockState().domainStates,
+                confirmationState: ConfirmationState.NotSet,
+                liveChatConfig: {
+                    LiveWSAndLiveChatEngJoin: {
+                        msdyn_conversationmode: ConversationMode.Persistent,
+                        msdyn_enablecustomerclosepersistentchat: allowEnd
+                    },
+                    LcwFcbConfiguration: {
+                        lcwPersistentChatCustomerEndEnabled: featureEnabled
+                    }
+                }
+            },
+            appStates: {
+                ...createMockState().appStates,
+                conversationState: ConversationState.Active,
+                conversationEndedBy: ConversationEndEntity.NotSet,
+                chatDisconnectEventReceived: false,
+                isConversationalSurvey: false
+            }
+        });
+
+        it.each([
+            [undefined, undefined],
+            [false, true],
+            [true, false],
+            ["false", "true"]
+        ])("minimizes without confirmation or teardown when customer End is disabled (%p, %p)", async (allowEnd, featureEnabled) => {
+            const state = persistentState(allowEnd, featureEnabled);
+            mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+            expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: true });
+            expect(mockDispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LiveChatWidgetActionType.SET_CONVERSATION_ENDED_BY }));
+            expect(mockDispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE }));
+            expect(mockEndChat).not.toHaveBeenCalled();
+        });
+
+        it("retains End confirmation when both permission gates are enabled", async () => {
+            mockUseChatContextStore.mockReturnValue([persistentState("true", true), mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: true });
+            expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+        });
+
+        it("discards a stale confirmation when customer End permission is revoked", async () => {
+            mockUseChatContextStore.mockReturnValue([persistentState(true, true), mockDispatch]);
+            const { rerender } = render(<HeaderStateful endChat={mockEndChat} />);
+            await act(async () => screen.getByTestId("close-button").click());
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: true });
+
+            const state = persistentState(false, true);
+            state.domainStates.confirmationState = ConfirmationState.Ok;
+            mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
+            rerender(<HeaderStateful endChat={mockEndChat} />);
+            mockDispatch.mockClear();
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.NotSet });
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: false });
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+            expect(mockEndChat).not.toHaveBeenCalled();
+        });
+
+        it("preserves confirmation for nonpersistent chat", async () => {
+            const state = persistentState();
+            state.domainStates.liveChatConfig = undefined;
+            mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: true });
+            expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+        });
+
+        it.each([
+            { chatDisconnectEventReceived: true },
+            { isConversationalSurvey: true },
+            { conversationEndedBy: ConversationEndEntity.Agent },
+            { startChatFailed: true }
+        ])("does not suppress terminal cleanup for %p", async (appStates) => {
+            const state = persistentState();
+            Object.assign(state.appStates, appStates);
+            state.domainStates.confirmationState = ConfirmationState.Ok;
+            mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(mockEndChat).toHaveBeenCalledWith(mockAdapter, true, false, true);
+            expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+        });
+
+        it.each([ConversationState.InActive, ConversationState.Postchat])("keeps terminal Close cleanup for state %p", async (conversationState) => {
+            const state = persistentState();
+            state.appStates.conversationState = conversationState;
+            state.appStates.conversationEndedBy = ConversationEndEntity.Agent;
+            state.domainStates.confirmationState = ConfirmationState.Ok;
+            mockUseChatContextStore.mockReturnValue([state, mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+
+            await act(async () => screen.getByTestId("close-button").click());
+
+            expect(mockEndChat).toHaveBeenCalledWith(mockAdapter, true, false, true);
+            expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
+        });
     });
 
     describe("Out-of-office mode initialization", () => {
