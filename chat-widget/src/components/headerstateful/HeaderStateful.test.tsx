@@ -144,6 +144,7 @@ describe("HeaderStateful Component", () => {
             expect(mockEndChat).not.toHaveBeenCalled();
             expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledWith(expect.anything(),
                 expect.objectContaining({ Event: TelemetryEvent.HeaderCloseButtonClicked }));
+            expect(BroadcastService.postMessage).not.toHaveBeenCalledWith({ eventName: BroadcastEvent.CloseChat });
         });
 
         it("discards a stale confirmation instead of ending a live persistent chat", async () => {
