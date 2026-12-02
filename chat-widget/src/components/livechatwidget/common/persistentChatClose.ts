@@ -6,8 +6,7 @@ import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatW
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import { executeReducer } from "../../../contexts/createReducer";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
-import { BroadcastEvent, LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
-import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
+import { BroadcastEvent, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 
 export const minimizePersistentChatOnClose = (renderedState: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>): boolean => {
     const state = executeReducer(renderedState, { type: LiveChatWidgetActionType.GET_IN_MEMORY_STATE, payload: null });
@@ -26,15 +25,9 @@ export const minimizePersistentChatOnClose = (renderedState: ILiveChatWidgetCont
     dispatch({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.NotSet });
     dispatch({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
     dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
-    // The host uses this event to resize the iframe and notify custom launchers.
-    TelemetryHelper.logActionEventToAllTelemetry(LogLevel.INFO, {
-        Event: TelemetryEvent.HeaderMinimizeButtonClicked,
-        Description: "Persistent chat Close minimized the widget."
-    });
-    TelemetryHelper.logActionEventToAllTelemetry(LogLevel.INFO, {
-        Event: TelemetryEvent.MinimizeChatActionCompleted,
-        Description: "Persistent chat minimized without ending the conversation."
-    });
+    // Legacy hosts use this name for iframe sizing. Without a telemetry payload,
+    // it is a host signal only, not a synthetic minimize-button click.
+    BroadcastService.postMessage({ eventName: TelemetryEvent.HeaderMinimizeButtonClicked });
     // Popouts have no launcher; let the host close their window without ending the conversation.
     if (state.appStates.hideStartChatButton === true) {
         BroadcastService.postMessage({ eventName: BroadcastEvent.CloseChat });

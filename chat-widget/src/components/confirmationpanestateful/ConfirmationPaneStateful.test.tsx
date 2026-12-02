@@ -10,6 +10,7 @@ import { TelemetryEvent } from "../../common/telemetry/TelemetryConstants";
 import ConfirmationPaneStateful from "./ConfirmationPaneStateful";
 import useChatContextStore from "../../hooks/useChatContextStore";
 import { executeReducer } from "../../contexts/createReducer";
+import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 
 jest.mock("../../hooks/useChatContextStore");
 jest.mock("../../contexts/createReducer");
@@ -23,6 +24,7 @@ jest.mock("../../common/utils", () => ({
     setTabIndices: jest.fn()
 }));
 jest.mock("@microsoft/omnichannel-chat-components", () => ({
+    BroadcastService: { postMessage: jest.fn() },
     ConfirmationPane: ({ controlProps }: { controlProps: IConfirmationPaneControlProps }) =>
         <button onClick={controlProps.onConfirm}>Confirm</button>
 }));
@@ -66,8 +68,8 @@ describe("persistent chat confirmation", () => {
         expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.NotSet });
         expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.Ok });
         expect(TelemetryHelper.logActionEvent).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.ConversationEndedByCustomer }));
-        expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledWith(expect.anything(),
-            expect.objectContaining({ Event: TelemetryEvent.HeaderMinimizeButtonClicked }));
+        expect(TelemetryHelper.logActionEventToAllTelemetry).not.toHaveBeenCalled();
+        expect(BroadcastService.postMessage).toHaveBeenCalledWith({ eventName: TelemetryEvent.HeaderMinimizeButtonClicked });
     });
 
     it("preserves ordinary chat confirmation and customer-ended telemetry", async () => {

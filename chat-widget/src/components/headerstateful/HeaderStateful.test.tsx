@@ -143,7 +143,7 @@ describe("HeaderStateful Component", () => {
             expect(mockDispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE }));
             expect(mockEndChat).not.toHaveBeenCalled();
             expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledWith(expect.anything(),
-                expect.objectContaining({ Event: TelemetryEvent.HeaderMinimizeButtonClicked }));
+                expect.objectContaining({ Event: TelemetryEvent.HeaderCloseButtonClicked }));
         });
 
         it("discards a stale confirmation instead of ending a live persistent chat", async () => {
@@ -191,18 +191,38 @@ describe("HeaderStateful Component", () => {
             expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: true });
         });
 
-        it("reports persistent Close as minimize without conversation-end telemetry", async () => {
+        it("reports the Close action once with a nonterminal minimize outcome", async () => {
             mockUseChatContextStore.mockReturnValue([persistentState(), mockDispatch]);
             render(<HeaderStateful endChat={mockEndChat} />);
 
             await act(async () => screen.getByTestId("close-button").click());
 
-            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledWith(expect.anything(),
-                expect.objectContaining({ Event: TelemetryEvent.MinimizeChatActionCompleted }));
-            expect(TelemetryHelper.logActionEventToAllTelemetry).not.toHaveBeenCalledWith(expect.anything(),
+            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledTimes(2);
+            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenNthCalledWith(1, expect.anything(),
                 expect.objectContaining({ Event: TelemetryEvent.HeaderCloseButtonClicked }));
+            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenNthCalledWith(2, expect.anything(),
+                expect.objectContaining({
+                    Event: TelemetryEvent.CloseChatActionCompleted,
+                    CustomProperties: { PersistentCloseMinimized: true, ConversationEnded: false }
+                }));
             expect(TelemetryHelper.logActionEventToAllTelemetry).not.toHaveBeenCalledWith(expect.anything(),
-                expect.objectContaining({ Event: TelemetryEvent.CloseChatActionCompleted }));
+                expect.objectContaining({ CustomProperties: expect.objectContaining({ ConversationStage: expect.anything() }) }));
+            expect(BroadcastService.postMessage).toHaveBeenCalledWith({ eventName: TelemetryEvent.HeaderMinimizeButtonClicked });
+            expect((TelemetryHelper.logActionEventToAllTelemetry as jest.Mock).mock.invocationCallOrder[0])
+                .toBeLessThan((BroadcastService.postMessage as jest.Mock).mock.invocationCallOrder[0]);
+        });
+
+        it("reports only Minimize actions when the actual minimize control is clicked", async () => {
+            mockUseChatContextStore.mockReturnValue([persistentState(), mockDispatch]);
+            render(<HeaderStateful endChat={mockEndChat} />);
+
+            await act(async () => screen.getByTestId("minimize-button").click());
+
+            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenCalledTimes(2);
+            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenNthCalledWith(1, expect.anything(),
+                expect.objectContaining({ Event: TelemetryEvent.HeaderMinimizeButtonClicked }));
+            expect(TelemetryHelper.logActionEventToAllTelemetry).toHaveBeenNthCalledWith(2, expect.anything(),
+                expect.objectContaining({ Event: TelemetryEvent.MinimizeChatActionCompleted }));
         });
 
         it("preserves confirmation for nonpersistent chat", async () => {
