@@ -97,6 +97,7 @@ import useFacadeSDKStore from "../../../hooks/useFacadeChatSDKStore";
 import { getPostChatContext, initiatePostChat } from "../common/renderSurveyHelpers";
 import PostChatContext from "@microsoft/omnichannel-chat-sdk/lib/core/PostChatContext";
 import { logRecoveryEligibilityTelemetry } from "../common/recoveryEligibilityTelemetry";
+import { minimizePersistentChatOnClose } from "../common/persistentChatClose";
 
 let uiTimer : ITimer;
 
@@ -693,6 +694,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     useEffect(() => {
         //Confirmation pane dismissing through OK option, so proceed with end chat
         if (state.domainStates.confirmationState === ConfirmationState.Ok) {
+            // A stale confirmation must not end a live persistent chat.
+            if (minimizePersistentChatOnClose(state, dispatch)) {
+                return;
+            }
             dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_ENDED_BY, payload: ConversationEndEntity.Customer });
         }
     }, [state.domainStates.confirmationState]);

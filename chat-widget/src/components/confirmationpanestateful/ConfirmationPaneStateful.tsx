@@ -12,6 +12,7 @@ import { ILiveChatWidgetContext } from "../../contexts/common/ILiveChatWidgetCon
 import { ITimer } from "../../common/interfaces/ITimer";
 import { LiveChatWidgetActionType } from "../../contexts/common/LiveChatWidgetActionType";
 import { TelemetryHelper } from "../../common/telemetry/TelemetryHelper";
+import { minimizePersistentChatOnClose } from "../livechatwidget/common/persistentChatClose";
 import useChatContextStore from "../../hooks/useChatContextStore";
 
 let uiTimer : ITimer;
@@ -38,6 +39,10 @@ export const ConfirmationPaneStateful = (props: IConfirmationPaneStatefulParams)
                 Event: TelemetryEvent.ConfirmationConfirmButtonClicked,
                 Description: "Confirmation pane Confirm button clicked"
             });
+            if (minimizePersistentChatOnClose(state, dispatch)) {
+                setTabIndices(elements, initialTabIndexMap, true);
+                return;
+            }
             dispatch({ type: LiveChatWidgetActionType.SET_SHOW_CONFIRMATION, payload: false });
             dispatch({ type: LiveChatWidgetActionType.SET_CONFIRMATION_STATE, payload: ConfirmationState.Ok });
             setTabIndices(elements, initialTabIndexMap, true);
