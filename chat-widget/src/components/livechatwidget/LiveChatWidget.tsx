@@ -61,7 +61,7 @@ export const LiveChatWidget = (props: ILiveChatWidgetProps) => {
     }
 
     useEffect(() => {
-        registerTelemetryLoggers(props, dispatch);
+        return registerTelemetryLoggers(props, dispatch);
     }, [dispatch]);
 
     useChatTokenRenewal(facadeChatSDK, state, dispatch, getWidgetCacheIdfromProps(props));

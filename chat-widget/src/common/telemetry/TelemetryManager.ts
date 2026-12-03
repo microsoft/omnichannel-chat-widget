@@ -23,34 +23,38 @@ export class TelemetryTimers {
 export class TelemetryManager {
     public static InternalTelemetryData: IInternalTelemetryData;
 }
-const loggers: IChatSDKLogger[] = [];
-
-export const disposeLoggers = () => {
-    loggers.map((logger: IChatSDKLogger) => {
-        logger.dispose();
-    });
-};
+const loggerOwners = new Map<IChatSDKLogger, number>();
 
 export const RegisterLoggers = () => {
+    const loggers: IChatSDKLogger[] = [];
+    let unsubscribe: (() => void) | undefined;
+    let disposed = false;
+
+    const addLogger = (logger: IChatSDKLogger) => {
+        loggers.push(logger);
+        loggerOwners.set(logger, (loggerOwners.get(logger) ?? 0) + 1);
+    };
+
     const registerLoggers = () => {
         if (TelemetryManager.InternalTelemetryData?.telemetryConfig?.disableConsoleLog === false ||
             TelemetryManager.InternalTelemetryData?.telemetryConfig?.telemetryDisabled === false ||
             TelemetryManager.InternalTelemetryData?.appInsightsConfig?.appInsightsDisabled === false) {
-            BroadcastService.getAnyMessage()
+            const subscription = BroadcastService.getAnyMessage()
                 .subscribe((event: ICustomEvent) => {
                     if ((event as ITelemetryEvent).payload && ((event as ITelemetryEvent).eventName in TelemetryEvent)) {
                         logTelemetry(event);
                     }
                 });
+            unsubscribe = () => subscription.unsubscribe();
         }
 
         if (TelemetryManager.InternalTelemetryData?.telemetryConfig?.disableConsoleLog === false) {
-            loggers.push(consoleLogger());
+            addLogger(consoleLogger());
         }
 
         if (TelemetryManager.InternalTelemetryData?.telemetryConfig?.telemetryDisabled === false) {
             if (TelemetryManager.InternalTelemetryData?.ariaConfig) {
-                loggers.push(ariaTelemetryLogger(
+                addLogger(ariaTelemetryLogger(
                     TelemetryManager.InternalTelemetryData?.ariaConfig?.ariaTelemetryKey ?? (defaultAriaConfig.ariaTelemetryKey as string),
                     TelemetryManager.InternalTelemetryData?.ariaConfig?.disableCookieUsage ?? (defaultAriaConfig.disableCookieUsage as boolean),
                     TelemetryManager.InternalTelemetryData?.ariaConfig?.collectorUriForTelemetry ?? (defaultAriaConfig.collectorUriForTelemetry as string),
@@ -60,7 +64,7 @@ export const RegisterLoggers = () => {
             const customLoggers = TelemetryManager.InternalTelemetryData?.telemetryConfig?.telemetryLoggers;
             if (customLoggers) {
                 customLoggers.map((logger: IChatSDKLogger) => {
-                    loggers.push(logger);
+                    addLogger(logger);
                 });
             }
 
@@ -68,11 +72,11 @@ export const RegisterLoggers = () => {
             const appInsightsKeyFromUser = TelemetryManager.InternalTelemetryData?.appInsightsConfig?.appInsightsKey;
             // when chatConfig has AppInsightsInstrumentationKey
             if (chatConfigAppInsightsKey) {
-                loggers.push(appInsightsLogger(chatConfigAppInsightsKey));
+                addLogger(appInsightsLogger(chatConfigAppInsightsKey));
             }
             // when key set through appInsightsConfig
             else if (appInsightsKeyFromUser && TelemetryManager.InternalTelemetryData?.appInsightsConfig?.appInsightsDisabled === false) {
-                loggers.push(appInsightsLogger(appInsightsKeyFromUser));
+                addLogger(appInsightsLogger(appInsightsKeyFromUser));
             }
         }
     };
@@ -104,5 +108,35 @@ export const RegisterLoggers = () => {
             }
         });
     };
-    return registerLoggers();
+    registerLoggers();
+    return () => {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        const errors: unknown[] = [];
+        try {
+            unsubscribe?.();
+        } catch (error) {
+            errors.push(error);
+        }
+        loggers.forEach(logger => {
+            const owners = loggerOwners.get(logger);
+            if (owners === 1) {
+                loggerOwners.delete(logger);
+                try {
+                    logger.dispose();
+                } catch (error) {
+                    errors.push(error);
+                }
+            } else if (owners !== undefined) {
+                loggerOwners.set(logger, owners - 1);
+            }
+        });
+        loggers.length = 0;
+        if (errors.length > 0) {
+            errors.slice(1).forEach(error => console.error("Error disposing telemetry logger:", error));
+            throw errors[0];
+        }
+    };
 };
