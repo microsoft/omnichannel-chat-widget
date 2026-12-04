@@ -315,6 +315,31 @@ describe("startChatErrorHandler unit test", () => {
         }));
     });
 
+    // chat-sdk throws ConversationDetailsRetrievalFailure for a transient lookup failure on restore.
+    // The chat can still be active, so the widget must show the error pane and keep the saved chat.
+    it("handleStartChatError should keep the saved chat for ConversationDetailsRetrievalFailure", () => {
+        const dispatch = jest.fn();
+        const mockEx = new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503);
+        const mockFacade = { getChatSDK: ()=> { return {}; }};
+
+        spyOn(BroadcastService, "postMessage").and.callFake(() => false);
+        spyOn(TelemetryHelper, "logLoadingEventToAllTelemetry").and.callFake(() => false);
+        handleStartChatError(dispatch, mockFacade, {} as ILiveChatWidgetProps, mockEx, false);
+
+        expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+            type: LiveChatWidgetActionType.SET_CONVERSATION_STATE,
+            payload: ConversationState.Error
+        }));
+        expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({
+            type: LiveChatWidgetActionType.SET_CONVERSATION_STATE,
+            payload: ConversationState.Closed
+        }));
+        expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({
+            type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT,
+            payload: undefined
+        }));
+    });
+
     it("handleStartChatError should log failed with error event for ClosedConversation", () => {
         const dispatch = jest.fn();
         const mockEx = new ChatSDKError(ChatSDKErrorName.ClosedConversation);

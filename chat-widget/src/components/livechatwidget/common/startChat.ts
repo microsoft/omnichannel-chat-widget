@@ -465,6 +465,16 @@ const checkIfConversationStillValid = async (facadeChatSDK: FacadeChatSDK, dispa
         facadeChatSDK.getChatSDK().requestId = requestIdFromCache;
         conversationDetails = await getConversationDetailsCall(facadeChatSDK, liveChatContext);
 
+        // An empty or failed lookup does not prove that the saved conversation is invalid.
+        // Keep the saved context and let SDK startChat decide (404 -> InvalidConversation, other failures -> ConversationDetailsRetrievalFailure).
+        if (!isNullOrUndefined(liveChatContext) && isNullOrUndefined(conversationDetails?.state)) {
+            TelemetryHelper.logActionEvent(LogLevel.WARN, {
+                Event: TelemetryEvent.GetConversationDetailsException,
+                Description: "Conversation details are unknown. Saved chat context kept for restore."
+            });
+            return true;
+        }
+
         if (Object.keys(conversationDetails).length === 0 || isNullOrUndefined(conversationDetails.state) || conversationDetails.state === LiveWorkItemState.Closed || conversationDetails.state === LiveWorkItemState.WrapUp) {           
             dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
