@@ -24,11 +24,30 @@ export class TelemetryManager {
     public static InternalTelemetryData: IInternalTelemetryData;
 }
 const loggerOwners = new Map<IChatSDKLogger, number>();
+const releaseSignalEventName = "TelemetryRegistrationReleaseSignal";
+const releaseFallbackMs = 5000;
+let nextRegistrationId = 0;
+let activeSubscribedRegistrations = 0;
+const retiringRegistrations = new Set<() => void>();
+
+const releaseQuietly = (release: () => void) => {
+    try {
+        release();
+    } catch (error) {
+        console.error("Error disposing telemetry logger:", error);
+    }
+};
 
 export const RegisterLoggers = () => {
     const loggers: IChatSDKLogger[] = [];
+    // The release signal crosses tabs, so the id must be unique across tabs, not only in this module.
+    const registrationId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${++nextRegistrationId}`;
     let unsubscribe: (() => void) | undefined;
     let disposed = false;
+    let released = false;
+    let signalTimer: ReturnType<typeof setTimeout> | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    const releaseOnSignal = () => releaseQuietly(release);
 
     const addLogger = (logger: IChatSDKLogger) => {
         loggers.push(logger);
@@ -41,11 +60,18 @@ export const RegisterLoggers = () => {
             TelemetryManager.InternalTelemetryData?.appInsightsConfig?.appInsightsDisabled === false) {
             const subscription = BroadcastService.getAnyMessage()
                 .subscribe((event: ICustomEvent) => {
+                    if (event?.eventName === releaseSignalEventName) {
+                        if (event.payload?.registrationId === registrationId && retiringRegistrations.has(releaseOnSignal)) {
+                            releaseOnSignal();
+                        }
+                        return;
+                    }
                     if ((event as ITelemetryEvent).payload && ((event as ITelemetryEvent).eventName in TelemetryEvent)) {
                         logTelemetry(event);
                     }
                 });
             unsubscribe = () => subscription.unsubscribe();
+            activeSubscribedRegistrations++;
         }
 
         if (TelemetryManager.InternalTelemetryData?.telemetryConfig?.disableConsoleLog === false) {
@@ -79,6 +105,12 @@ export const RegisterLoggers = () => {
                 addLogger(appInsightsLogger(appInsightsKeyFromUser));
             }
         }
+
+        // A newer subscribed registration delivers anything the retiring ones have not received yet.
+        // Its loggers are counted before the retiring ones release, so a shared logger is not disposed.
+        if (unsubscribe) {
+            Array.from(retiringRegistrations).forEach(releaseRetiring => releaseRetiring());
+        }
     };
 
     const parseInput = (payload: TelemetryData, scenarioType: ScenarioType = ScenarioType.UNDEFINED): TelemetryInput => {
@@ -109,11 +141,15 @@ export const RegisterLoggers = () => {
         });
     };
     registerLoggers();
-    return () => {
-        if (disposed) {
+
+    function release() {
+        if (released) {
             return;
         }
-        disposed = true;
+        released = true;
+        retiringRegistrations.delete(releaseOnSignal);
+        clearTimeout(signalTimer);
+        clearTimeout(fallbackTimer);
         const errors: unknown[] = [];
         try {
             unsubscribe?.();
@@ -138,5 +174,27 @@ export const RegisterLoggers = () => {
             errors.slice(1).forEach(error => console.error("Error disposing telemetry logger:", error));
             throw errors[0];
         }
+    }
+
+    return () => {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        if (unsubscribe) {
+            activeSubscribedRegistrations--;
+        }
+        if (!unsubscribe || activeSubscribedRegistrations > 0) {
+            release();
+            return;
+        }
+        // The last subscribed registration keeps delivering until the broadcast channel returns a release
+        // signal. The signal is posted after the current task so cleanup events from the same unmount
+        // (for example child effects that run after this parent cleanup) are queued before it.
+        retiringRegistrations.add(releaseOnSignal);
+        signalTimer = setTimeout(() => {
+            BroadcastService.postMessage({ eventName: releaseSignalEventName, payload: { registrationId } });
+        }, 0);
+        fallbackTimer = setTimeout(releaseOnSignal, releaseFallbackMs);
     };
 };

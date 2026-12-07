@@ -1,5 +1,6 @@
 import { BroadcastService, BroadcastServiceInitialize } from "@microsoft/omnichannel-chat-components";
-import { waitFor } from "@testing-library/react";
+import React, { useEffect } from "react";
+import { render, waitFor } from "@testing-library/react";
 import type { IChatSDKLogger } from "../interfaces/IChatSDKLogger";
 import { LogLevel, TelemetryEvent } from "../TelemetryConstants";
 import { RegisterLoggers, TelemetryManager } from "../TelemetryManager";
@@ -37,6 +38,58 @@ describe("telemetry registration lifecycle", () => {
             ExceptionDetails: { message }
         });
     }
+
+    it("delivers a posted failure after immediate disposal", async () => {
+        const logger: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
+        const dispose = register(logger);
+
+        fail("synthetic 401");
+        dispose();
+
+        await waitFor(() => expect(logger.log).toHaveBeenCalledTimes(1));
+        expect((logger.log as jest.Mock).mock.calls[0][1].payload.ExceptionDetails)
+            .toEqual({ message: "synthetic 401" });
+        await waitFor(() => expect(logger.dispose).toHaveBeenCalledTimes(1));
+    });
+
+    it("delivers a direct broadcast after immediate disposal", async () => {
+        const logger: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
+        const dispose = register(logger);
+
+        BroadcastService.postMessage({
+            eventName: TelemetryEvent.WidgetLoadFailed,
+            payload: { Event: TelemetryEvent.WidgetLoadFailed, ExceptionDetails: { message: "direct" } }
+        });
+        dispose();
+
+        await waitFor(() => expect(logger.log).toHaveBeenCalledTimes(1));
+        expect((logger.log as jest.Mock).mock.calls[0][1].payload.ExceptionDetails)
+            .toEqual({ message: "direct" });
+    });
+
+    it("delivers the child cleanup event during whole-widget unmount", async () => {
+        const logger: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
+        const Child = () => {
+            useEffect(() => () => {
+                TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
+                    Event: TelemetryEvent.LoadingPaneUnloaded
+                });
+            }, []);
+            return null;
+        };
+        const Parent = () => {
+            useEffect(() => register(logger), []);
+            return React.createElement(Child);
+        };
+        const widget = render(React.createElement(Parent));
+
+        widget.unmount();
+
+        await waitFor(() => expect(logger.log).toHaveBeenCalledTimes(1));
+        expect((logger.log as jest.Mock).mock.calls[0][1].payload.Event)
+            .toBe(TelemetryEvent.LoadingPaneUnloaded);
+        await waitFor(() => expect(logger.dispose).toHaveBeenCalledTimes(1));
+    });
 
     it("logs one failure once after repeated registration and disposal", async () => {
         const retired: IChatSDKLogger[] = [];
@@ -92,7 +145,57 @@ describe("telemetry registration lifecycle", () => {
         await waitFor(() => expect(logger.log).toHaveBeenCalledTimes(1));
         expect(logger.dispose).not.toHaveBeenCalled();
         disposeSecond();
-        expect(logger.dispose).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(logger.dispose).toHaveBeenCalledTimes(1));
+    });
+
+    it("hands a shared logger to a newer registration without disposing it", async () => {
+        const logger: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
+        register(logger)();
+        register(logger);
+
+        fail("synthetic 401");
+
+        await waitFor(() => expect(logger.log).toHaveBeenCalledTimes(1));
+        expect(logger.dispose).not.toHaveBeenCalled();
+    });
+
+    it("reports a disposal failure from the last registration without throwing from cleanup", async () => {
+        const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+        const broken: IChatSDKLogger = {
+            log: jest.fn(),
+            dispose: jest.fn(() => { throw new Error("synthetic disposal failure"); })
+        };
+        const other: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
+        const dispose = register(broken, other);
+
+        expect(dispose).not.toThrow();
+
+        await waitFor(() => expect(other.dispose).toHaveBeenCalledTimes(1));
+        expect(error).toHaveBeenCalledWith("Error disposing telemetry logger:", expect.objectContaining({
+            message: "synthetic disposal failure"
+        }));
+        error.mockRestore();
+    });
+
+    it("ignores a release signal from another tab for a mounted registration", async () => {
+        const spy = jest.spyOn(BroadcastService, "postMessage");
+        register({ log: jest.fn(), dispose: jest.fn() })();
+        await waitFor(() => expect(spy.mock.calls.some(([e]) => e.eventName === "TelemetryRegistrationReleaseSignal")).toBe(true));
+        const signal = spy.mock.calls.find(([e]) => e.eventName === "TelemetryRegistrationReleaseSignal");
+        const previousId = signal?.[0].payload.registrationId;
+        spy.mockRestore();
+
+        const logger: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
+        register(logger);
+        // A tab with a numeric counter would give this registration the next number after the previous one.
+        BroadcastService.postMessage({
+            eventName: "TelemetryRegistrationReleaseSignal",
+            payload: { registrationId: typeof previousId === "number" ? previousId + 1 : "foreign" }
+        });
+        fail("synthetic 401");
+
+        await waitFor(() => expect(logger.log).toHaveBeenCalledTimes(1));
+        expect(logger.dispose).not.toHaveBeenCalled();
     });
 
     it("releases remaining loggers and reports a disposal failure", async () => {
@@ -102,11 +205,11 @@ describe("telemetry registration lifecycle", () => {
         };
         const other: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
         const dispose = register(broken, other);
+        const active: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
+        register(active);
 
         expect(dispose).toThrow("synthetic disposal failure");
         expect(other.dispose).toHaveBeenCalledTimes(1);
-        const active: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
-        register(active);
         fail("synthetic 401");
         await waitFor(() => expect(active.log).toHaveBeenCalledTimes(1));
         expect(broken.log).not.toHaveBeenCalled();
