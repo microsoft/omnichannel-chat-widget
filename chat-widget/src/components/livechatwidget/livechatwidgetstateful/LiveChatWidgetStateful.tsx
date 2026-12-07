@@ -97,6 +97,7 @@ import useFacadeSDKStore from "../../../hooks/useFacadeChatSDKStore";
 import { getPostChatContext, initiatePostChat } from "../common/renderSurveyHelpers";
 import PostChatContext from "@microsoft/omnichannel-chat-sdk/lib/core/PostChatContext";
 import { logRecoveryEligibilityTelemetry } from "../common/recoveryEligibilityTelemetry";
+import { isCachedChatRestorable } from "../common/isCachedChatRestorable";
 import { minimizePersistentChatOnClose } from "../common/persistentChatClose";
 
 let uiTimer : ITimer;
@@ -157,8 +158,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         if (!isUndefinedOrEmpty(state.appStates?.reconnectId)) {
             activeCachedChatExist = true;
             optionalParams = { reconnectId: state?.appStates?.reconnectId };
-        } else if (!isUndefinedOrEmpty(state?.domainStates?.liveChatContext) &&
-            state?.appStates?.conversationState === ConversationState.Active) {
+        } else if (isCachedChatRestorable(state)) {
             activeCachedChatExist = true;
             optionalParams = { liveChatContext: state?.domainStates?.liveChatContext };
         } else {

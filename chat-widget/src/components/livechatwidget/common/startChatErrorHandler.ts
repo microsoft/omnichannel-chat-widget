@@ -62,6 +62,11 @@ export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, 
                 dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Unauthorized });
                 logWidgetLoadCompleteWithError(ex);
                 break;
+            case ChatSDKErrorName.ConversationDetailsRetrievalFailure:
+                // The saved conversation can still be live. Mark the failure so that a reload restores it.
+                dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
+                logWidgetLoadFailed(ex);
+                break;
             case ChatSDKErrorName.InvalidConversation:
             case ChatSDKErrorName.ClosedConversation:
                 handleInvalidOrClosedConversation(dispatch, facadeChatSDK, props, ex);

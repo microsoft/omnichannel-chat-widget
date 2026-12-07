@@ -21,6 +21,7 @@ import { createAdapter } from "./createAdapter";
 import { createOnNewAdapterActivityHandler } from "../../../plugins/newMessageEventHandler";
 import { createTrackingForFirstMessage } from "../../../firstresponselatency/FirstMessageTrackerFromBot";
 import { isPersistentChatEnabled } from "./liveChatConfigUtils";
+import { isCachedChatRestorable } from "./isCachedChatRestorable";
 import { isMidAuthEnabled } from "./authHelper";
 import { setPostChatContextAndLoadSurvey } from "./setPostChatContextAndLoadSurvey";
 import { shouldSetPreChatIfPersistentChat } from "./persistentChatHelper";
@@ -376,10 +377,8 @@ const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatS
 
     const persistedState = getStateFromCache(getWidgetCacheIdfromProps(props));
 
-    //Connect to only active chat session
-    if (persistedState &&
-        !isUndefinedOrEmpty(persistedState?.domainStates?.liveChatContext) &&
-        persistedState?.appStates?.conversationState === ConversationState.Active) {
+    //Connect to only active chat session, or to one whose restore failed on the conversation details lookup
+    if (persistedState && isCachedChatRestorable(persistedState)) {
         dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
         const optionalParams = { liveChatContext: persistedState?.domainStates?.liveChatContext };
         await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState);
@@ -438,9 +437,7 @@ const canStartPopoutChat = async (props: ILiveChatWidgetProps) => {
     if (!isNullOrEmptyString(popoutWidgetInstanceId)) {
         const persistedState = getStateFromCache(popoutWidgetInstanceId);
 
-        if (persistedState &&
-            !isUndefinedOrEmpty(persistedState?.domainStates?.liveChatContext) &&
-            persistedState?.appStates?.conversationState === ConversationState.Active) {
+        if (persistedState && isCachedChatRestorable(persistedState)) {
             // Initiate popout chat
             BroadcastService.postMessage({
                 eventName: BroadcastEvent.InitiateStartChatInPopoutMode

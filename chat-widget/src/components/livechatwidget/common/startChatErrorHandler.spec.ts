@@ -5,6 +5,7 @@ import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
+import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { handleStartChatError } from "./startChatErrorHandler";
@@ -338,6 +339,30 @@ describe("startChatErrorHandler unit test", () => {
             type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT,
             payload: undefined
         }));
+        // The failure type persists with the widget state, so a reload can restore the saved chat.
+        expect(dispatch).toHaveBeenCalledWith({
+            type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE,
+            payload: StartChatFailureType.ConversationDetailsRetrievalFailure
+        });
+    });
+
+    it("handleStartChatError should mark ConversationDetailsRetrievalFailure and show Loading when hideErrorUIPane is set", () => {
+        const dispatch = jest.fn();
+        const mockEx = new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503);
+        const mockFacade = { getChatSDK: ()=> { return {}; }};
+
+        spyOn(BroadcastService, "postMessage").and.callFake(() => false);
+        spyOn(TelemetryHelper, "logLoadingEventToAllTelemetry").and.callFake(() => false);
+        handleStartChatError(dispatch, mockFacade, { controlProps: { hideErrorUIPane: true } } as ILiveChatWidgetProps, mockEx, false);
+
+        expect(dispatch).toHaveBeenCalledWith({
+            type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE,
+            payload: StartChatFailureType.ConversationDetailsRetrievalFailure
+        });
+        expect(dispatch).toHaveBeenCalledWith({
+            type: LiveChatWidgetActionType.SET_CONVERSATION_STATE,
+            payload: ConversationState.Loading
+        });
     });
 
     it("handleStartChatError should log failed with error event for ClosedConversation", () => {
