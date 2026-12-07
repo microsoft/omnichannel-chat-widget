@@ -637,6 +637,22 @@ describe("startChat - concurrent start chat protection", () => {
             expect(mockFacadeChatSDK.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
         });
 
+        // initStartChat replays the persisted state after the success dispatches, so replaying the cached
+        // failure would show the error pane over a chat that reconnected.
+        it("should end Active without the cached failure after the reconnect succeeds", async () => {
+            const failedState = cachedState(ConversationState.Error, StartChatFailureType.ConversationDetailsRetrievalFailure);
+            mockGetStateFromCache.mockImplementation(() => ({ ...failedState, appStates: { ...failedState.appStates, startChatFailed: true } }));
+
+            await prepareStartChat(mockProps, mockFacadeChatSDK, closedState, mockDispatch, mockSetAdapter);
+
+            const replayed = mockDispatch.mock.calls.map(([action]) => action).filter(action => action.type === LiveChatWidgetActionType.SET_WIDGET_STATE);
+            expect(replayed).toHaveLength(1);
+            expect(replayed[0].payload.appStates.conversationState).toBe(ConversationState.Active);
+            expect(replayed[0].payload.appStates.startChatFailed).toBe(false);
+            expect(replayed[0].payload.domainStates.startChatFailureType).toBe(StartChatFailureType.Generic);
+            expect(replayed[0].payload.domainStates.liveChatContext).toBe(liveChatContext);
+        });
+
         it("should not reconnect to a cached chat that failed for another reason", async () => {
             mockGetStateFromCache.mockImplementation(() => cachedState(ConversationState.Error, StartChatFailureType.Generic));
 

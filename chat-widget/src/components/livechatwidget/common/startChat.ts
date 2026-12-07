@@ -14,6 +14,7 @@ import { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetA
 import { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
+import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { chatSDKStateCleanUp } from "./endChat";
@@ -381,7 +382,13 @@ const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatS
     if (persistedState && isCachedChatRestorable(persistedState)) {
         dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
         const optionalParams = { liveChatContext: persistedState?.domainStates?.liveChatContext };
-        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState);
+        // initStartChat replays this state only after a successful restore, so it must not bring back the earlier failure
+        const restoredState: ILiveChatWidgetContext = persistedState.appStates?.conversationState === ConversationState.Active ? persistedState : {
+            ...persistedState,
+            appStates: { ...persistedState.appStates, conversationState: ConversationState.Active, startChatFailed: false },
+            domainStates: { ...persistedState.domainStates, startChatFailureType: StartChatFailureType.Generic }
+        };
+        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, restoredState);
         return true;
     }
     return false;

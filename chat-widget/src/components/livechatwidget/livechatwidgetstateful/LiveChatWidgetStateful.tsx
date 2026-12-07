@@ -272,7 +272,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             //handle OOH pane
             // Only set OutOfOffice state for new conversations, allow existing Active/InActive conversations to continue
             if (state.appStates.outsideOperatingHours === true && 
-                state.appStates.conversationState !== ConversationState.Active) {
+                state.appStates.conversationState !== ConversationState.Active &&
+                !isCachedChatRestorable(state)) {
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.OutOfOffice });
                 BroadcastService.postMessage({
                     eventName: BroadcastEvent.OnWidgetError,
@@ -388,7 +389,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         // Start chat from SDK Event
         BroadcastService.getMessageByEventName(BroadcastEvent.StartChat).subscribe((msg: ICustomEvent) => {  
             // If chat is out of operating hours chat widget sets the conversation state to OutOfOffice.
-            if (state.appStates.outsideOperatingHours && state.appStates.conversationState !== ConversationState.Active) {
+            if (state.appStates.outsideOperatingHours && state.appStates.conversationState !== ConversationState.Active && !isCachedChatRestorable(state)) {
                 dispatch({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: false });
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.OutOfOffice });
                 return;
