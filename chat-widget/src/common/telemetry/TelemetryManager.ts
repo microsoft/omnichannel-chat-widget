@@ -185,7 +185,7 @@ export const RegisterLoggers = () => {
             activeSubscribedRegistrations--;
         }
         if (!unsubscribe || activeSubscribedRegistrations > 0) {
-            release();
+            releaseQuietly(release);
             return;
         }
         // The last subscribed registration keeps delivering until the broadcast channel returns a release

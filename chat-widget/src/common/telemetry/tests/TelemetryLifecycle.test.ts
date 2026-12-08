@@ -208,11 +208,17 @@ describe("telemetry registration lifecycle", () => {
         const active: IChatSDKLogger = { log: jest.fn(), dispose: jest.fn() };
         register(active);
 
-        expect(dispose).toThrow("synthetic disposal failure");
-        expect(other.dispose).toHaveBeenCalledTimes(1);
-        fail("synthetic 401");
-        await waitFor(() => expect(active.log).toHaveBeenCalledTimes(1));
-        expect(broken.log).not.toHaveBeenCalled();
-        expect(other.log).not.toHaveBeenCalled();
+        const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            expect(dispose).not.toThrow();
+            expect(error).toHaveBeenCalledWith("Error disposing telemetry logger:", expect.objectContaining({ message: "synthetic disposal failure" }));
+            expect(other.dispose).toHaveBeenCalledTimes(1);
+            fail("synthetic 401");
+            await waitFor(() => expect(active.log).toHaveBeenCalledTimes(1));
+            expect(broken.log).not.toHaveBeenCalled();
+            expect(other.log).not.toHaveBeenCalled();
+        } finally {
+            error.mockRestore();
+        }
     });
 });
