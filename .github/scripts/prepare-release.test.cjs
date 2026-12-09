@@ -8,8 +8,8 @@ const { prepareRelease, releaseNotes } = require("./prepare-release.cjs");
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
 const products = [["chat-widget", "w-v", "Chat-Widget"], ["chat-components", "c-v", "Chat-Components"]];
-const workflow = readFileSync(path.join(__dirname, "../workflows/npm-release.yml"), "utf8");
-const prWorkflow = readFileSync(path.join(__dirname, "../workflows/release-package-pr.yml"), "utf8");
+const workflow = readFileSync(path.join(__dirname, "../workflows/npm-release.yml"), "utf8").replace(/\r\n/g, "\n");
+const prWorkflow = readFileSync(path.join(__dirname, "../workflows/release-package-pr.yml"), "utf8").replace(/\r\n/g, "\n");
 
 function job(name) {
     const match = workflow.match(new RegExp(`^  ${name}:\\r?\\n([\\s\\S]*?)(?=^  [a-z-]+:|$(?![\\s\\S]))`, "m"));
@@ -134,6 +134,7 @@ for (const [product, prefix, heading] of products) {
         const publish = job(`publish-${product}`);
         const block = publish.match(/        run: \|\r?\n([\s\S]*?)(?=\r?\n      - name: Publish)/)[1]
             .replace(/^          /gm, "");
+        assert.doesNotMatch(block, /\r/, "Linux Bash blocks must not contain carriage returns.");
         const dir = mkdtempSync(path.join(tmpdir(), "widget-next-"));
         try {
             for (const [head, next, expected] of [
@@ -197,6 +198,29 @@ test("Linux PR checkout retains the CRLF format required by package lint", () =>
         rmSync(path.join(dir, "source.ts"));
         execFileSync("git", ["-C", dir, "restore", "--worktree", "source.ts"]);
         assert.equal(readFileSync(path.join(dir, "source.ts"), "utf8"), "export const value = 1;\r\n");
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("CRLF workflows still run both extracted stale-main guards", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "widget-crlf-guard-"));
+    try {
+        const scripts = path.join(dir, ".github", "scripts");
+        const workflows = path.join(dir, ".github", "workflows");
+        mkdirSync(scripts, { recursive: true });
+        mkdirSync(workflows, { recursive: true });
+        for (const name of ["prepare-release.cjs", "prepare-release.test.cjs"]) {
+            writeFileSync(path.join(scripts, name), readFileSync(path.join(__dirname, name)));
+        }
+        writeFileSync(path.join(workflows, "npm-release.yml"), workflow.replace(/\r?\n/g, "\r\n"));
+        writeFileSync(path.join(workflows, "release-package-pr.yml"), prWorkflow.replace(/\r?\n/g, "\r\n"));
+        const env = { ...process.env };
+        delete env.NODE_TEST_CONTEXT;
+        const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern=next guard",
+            path.join(scripts, "prepare-release.test.cjs")], { encoding: "utf8", timeout: 30000, env });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /# pass 2/);
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
