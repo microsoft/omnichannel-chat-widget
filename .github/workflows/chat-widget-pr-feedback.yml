@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: chat-widget-pr-feedback-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   changelog-feedback:
     runs-on: ubuntu-latest
