@@ -95,7 +95,13 @@ for (const [product, prefix, heading] of products) {
         assert.match(publish, new RegExp(`name: ${product}-npm-package`));
         assert.doesNotMatch(release, /actions\/checkout|run:/);
         assert.match(release, new RegExp(`release-assets/${product}-release-notes\\.md`));
-        assert.match(release, /prerelease: \$\{\{ github.ref == 'refs\/heads\/main' \}\}/);
+        assert.doesNotMatch(release, /refs\/heads\/|prerelease:|generate_release_notes:/);
+    });
+
+    test(`${product}: only stable tags create a GitHub Release, so main never creates a ruleset-blocked tag`, () => {
+        const prefix = product === "chat-widget" ? "w-v" : "c-v";
+        const condition = job(`create-${product}-github-release`).match(/^ {4}if: (.+)$/m)[1];
+        assert.equal(condition, `\${{ needs.publish-${product}.outputs.published == 'true' && startsWith(github.ref, 'refs/tags/${prefix}') }}`);
     });
 
     test(`${product}: packing retains the prepared version and does not run lifecycle scripts`, () => {

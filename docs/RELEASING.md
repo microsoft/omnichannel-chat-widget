@@ -29,10 +29,10 @@ Packing and publishing use npm `11.12.1`. The pack tests exercise this version b
 
 Main releases use the workflow run number before the commit suffix for SemVer order.
 The workflow serializes runs for each ref. Before a `next` publish, it reads the current main commit and the registry's `next` run number.
-An outdated head or an equal or newer registry run skips the publish and GitHub prerelease.
+An outdated head or an equal or newer registry run skips the publish.
 Registry or GitHub query failures stop the job.
 
-Successful main publishes create package-specific GitHub prereleases. Hotfix publishes do not create GitHub Releases.
+Only stable `c-v*` and `w-v*` tags create GitHub Releases. Main and hotfix publishes do not create GitHub Releases or tags, because the repository tag ruleset blocks new `c-v*` and `w-v*` tags from workflows.
 Manual runs support main, Chat Widget hotfix branches, and matching stable tags. Other refs fail before dependency installation.
 The manual package choice remains Chat Widget only. A main run also publishes Chat Components, as before.
 
