@@ -67,12 +67,42 @@ describe("decodeComponentString", () => {
     it.each([
         "javascript:alert(1)",
         " JavaScript:alert(1)",
+        "\t JaVaScRiPt:alert(1)",
         "java\tscript:alert(1)",
         "vbscript:msgbox(1)"
     ])("drops script URLs such as %p from link props", (href) => {
         const { getByText } = renderDecoded(element("a", { href, children: "link" }));
 
         expect(getByText("link")).not.toHaveAttribute("href");
+    });
+
+    it.each([
+        ["formAction", "button"],
+        ["xlinkHref", "a"],
+        ["src", "img"]
+    ])("drops a script URL from the %s prop", (prop, tag) => {
+        const { getByTestId } = renderDecoded(element(tag, { [prop]: "javascript:alert(1)", title: "t" }));
+
+        const node = getByTestId("host").firstElementChild as HTMLElement;
+        expect(node).toHaveAttribute("title", "t");
+        expect(node.getAttribute(prop.toLowerCase())).toBeNull();
+        expect(node.getAttribute("xlink:href")).toBeNull();
+    });
+
+    it("drops a non-string URL prop that would stringify to a script URL", () => {
+        const { getByText } = renderDecoded(element("a", { href: ["javascript:alert(1)"], children: "link" }));
+
+        expect(getByText("link")).not.toHaveAttribute("href");
+    });
+
+    it("keeps plain text that mentions a script scheme in text props and children", () => {
+        const text = "Learn javascript: basics";
+        const { getByText } = renderDecoded(element("a", { href: "https://contoso.com/learn?topic=javascript:basics", title: text, "aria-label": text, children: text }));
+
+        const link = getByText(text);
+        expect(link).toHaveAttribute("title", text);
+        expect(link).toHaveAttribute("aria-label", text);
+        expect(link).toHaveAttribute("href", "https://contoso.com/learn?topic=javascript:basics");
     });
 
     it.each(["script", "iframe", "object", "embed", "SCRIPT"])("does not render the blocked %s tag", (tag) => {
