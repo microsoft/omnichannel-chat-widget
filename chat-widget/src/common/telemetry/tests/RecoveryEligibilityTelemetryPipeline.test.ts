@@ -17,9 +17,11 @@ jest.mock("@microsoft/omnichannel-chat-sdk/lib/external/aria/webjs/AriaSDK", () 
 describe("RecoveryEligibilityEvaluated telemetry pipeline", () => {
     let disposeLoggers: (() => void) | undefined;
 
-    afterEach(() => {
+    afterEach(async () => {
         disposeLoggers?.();
         disposeLoggers = undefined;
+        // The last registration releases through a zero-delay timer and a channel round trip.
+        await new Promise(resolve => setTimeout(resolve, 25));
         BroadcastService.disposeChannel();
         jest.resetAllMocks();
     });

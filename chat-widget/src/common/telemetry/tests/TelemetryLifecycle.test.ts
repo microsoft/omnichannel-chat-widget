@@ -13,8 +13,10 @@ describe("telemetry registration lifecycle", () => {
         BroadcastServiceInitialize(`telemetry-lifecycle-${Date.now()}`);
     });
 
-    afterEach(() => {
+    afterEach(async () => {
         disposers.splice(0).forEach(dispose => dispose());
+        // The last registration releases through a zero-delay timer and a channel round trip.
+        await new Promise(resolve => setTimeout(resolve, 25));
         BroadcastService.disposeChannel();
     });
 
