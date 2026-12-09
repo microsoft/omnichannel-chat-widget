@@ -1,0 +1,67 @@
+name: Release package checks
+
+on:
+  pull_request:
+    paths:
+      - 'chat-widget/**'
+      - 'chat-components/**'
+      - '.github/scripts/**'
+      - '.github/workflows/**'
+      - 'CHANGE_LOG.md'
+      - '.nvmrc'
+
+permissions:
+  contents: read
+
+jobs:
+  release-package:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [chat-widget, chat-components]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Test release metadata and workflow wiring
+        run: node --test .github/scripts/prepare-release.test.cjs
+
+      - name: Prepare main prerelease metadata
+        id: release
+        run: node .github/scripts/prepare-release.cjs ${{ matrix.package }} refs/heads/main
+
+      - name: Set prerelease version
+        working-directory: ${{ matrix.package }}
+        env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.version }}
+        run: npm version "$PACKAGE_VERSION" --no-git-tag-version --ignore-scripts
+
+      - name: Install packages without lifecycle scripts
+        working-directory: ${{ matrix.package }}
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: yarn install --ignore-scripts --network-timeout 100000
+
+      - name: Build package
+        working-directory: ${{ matrix.package }}
+        run: yarn build
+
+      - name: Check release tarball
+        working-directory: ${{ matrix.package }}
+        env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          TARBALL="$(npx --yes npm@11.12.1 pack --ignore-scripts --json | jq -r '.[0].filename')"
+          test "$(tar -xOzf "$TARBALL" package/package.json | jq -r '.version')" = "$PACKAGE_VERSION"
+          CONTENTS="$(tar -tzf "$TARBALL")"
+          grep -q '^package/lib/cjs/index.js$' <<< "$CONTENTS"
+          grep -q '^package/lib/esm/index.js$' <<< "$CONTENTS"
+          grep -q '^package/lib/types/index.d.ts$' <<< "$CONTENTS"

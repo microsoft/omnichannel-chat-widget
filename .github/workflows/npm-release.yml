@@ -7,7 +7,9 @@ on:
       - 'hotfix/**'
     tags:
       - 'w-v*'
+      - '!w-v*-*'
       - 'c-v*'
+      - '!c-v*-*'
   workflow_dispatch:
     inputs:
       package:
@@ -16,22 +18,33 @@ on:
         options:
           - chat-widget
 
+concurrency:
+  group: npm-release-${{ github.ref }}
+  queue: max
+
 permissions:
   contents: read
 
 jobs:
-  publish-chat-widget:
+  build-chat-widget:
     if: ${{ github.repository == 'microsoft/omnichannel-chat-widget' && (startsWith(github.ref, 'refs/tags/w-v') || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/hotfix/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.package == 'chat-widget')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      version: ${{ steps.release.outputs.version }}
+      dist-tag: ${{ steps.release.outputs.tag }}
+      node-version: ${{ steps.release.outputs.node-version }}
+      release-tag: ${{ steps.release.outputs.release-tag }}
     steps:
       - name: Configure git line endings
         run: git config --global core.autocrlf true
 
       - name: Checking out for ${{ github.ref }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Use Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -39,51 +52,33 @@ jobs:
           node-version-file: .nvmrc
           registry-url: https://registry.npmjs.org
 
-      - name: Update package version from git
-        if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test release metadata
+        run: node --test .github/scripts/prepare-release.test.cjs
+
+      - name: Prepare release metadata and stable notes
+        id: release
+        run: node .github/scripts/prepare-release.cjs chat-widget
+
+      - name: Set main prerelease version
+        if: github.ref == 'refs/heads/main'
         working-directory: chat-widget
-        run: npx version-from-git --no-git-tag-version
-
-      - name: Read package.json
-        id: read-package-json
-        run: |
-          echo "name=$(jq -r '.name' chat-widget/package.json)" >> "$GITHUB_OUTPUT"
-          echo "version=$(jq -r '.version' chat-widget/package.json)" >> "$GITHUB_OUTPUT"
-
-      - name: Validate official tag
-        if: ${{ startsWith(github.ref, 'refs/tags/w-v') }}
-        run: |
-          VERSION="${{ steps.read-package-json.outputs.version }}"
-          EXPECTED_TAG="w-v${VERSION}"
-
-          if [[ "$VERSION" == *-* ]]; then
-            echo "::error::Official releases require a stable package version. Found: $VERSION"
-            exit 1
-          fi
-
-          if [[ "$GITHUB_REF_NAME" != "$EXPECTED_TAG" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match chat-widget/package.json version $VERSION. Expected $EXPECTED_TAG."
-            exit 1
-          fi
-
-      - name: Determine npm dist-tag
-        id: dist-tag
-        run: |
-          if [[ "${{ github.ref }}" == refs/heads/hotfix/* ]]; then
-            echo "tag=hotfix" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=latest" >> "$GITHUB_OUTPUT"
-          fi
+        env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.version }}
+        run: npm version "$PACKAGE_VERSION" --no-git-tag-version --ignore-scripts
 
       - name: Install packages
         if: ${{ !startsWith(github.ref, 'refs/tags/w-v') }}
         working-directory: chat-widget
-        run: yarn install --network-timeout 100000
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: yarn install --ignore-scripts --network-timeout 100000
 
       - name: Install locked packages
         if: ${{ startsWith(github.ref, 'refs/tags/w-v') }}
         working-directory: chat-widget
-        run: yarn install --frozen-lockfile --network-timeout 100000
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: yarn install --ignore-scripts --frozen-lockfile --network-timeout 100000
 
       - name: Build
         working-directory: chat-widget
@@ -107,8 +102,10 @@ jobs:
       - name: Pack npm tarball
         id: pack
         working-directory: chat-widget
+        env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.version }}
         run: |
-          PACK_OUTPUT="$(npm pack --json)"
+          PACK_OUTPUT="$(npx --yes npm@11.12.1 pack --ignore-scripts --json)"
           TARBALL="$(jq -r '.[0].filename' <<< "$PACK_OUTPUT")"
 
           if [[ -z "$TARBALL" || "$TARBALL" == "null" || ! -f "$TARBALL" ]]; then
@@ -116,80 +113,113 @@ jobs:
             exit 1
           fi
 
+          test "$(tar -xOzf "$TARBALL" package/package.json | jq -r '.version')" = "$PACKAGE_VERSION"
+          CONTENTS="$(tar -tzf "$TARBALL")"
+          grep -q '^package/lib/cjs/index.js$' <<< "$CONTENTS"
+          grep -q '^package/lib/esm/index.js$' <<< "$CONTENTS"
+          grep -q '^package/lib/types/index.d.ts$' <<< "$CONTENTS"
+          mkdir -p ../release-assets
+          cp "$TARBALL" ../release-assets/
+          if [ -f ../chat-widget-release-notes.md ]; then cp ../chat-widget-release-notes.md ../release-assets/; fi
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
 
-      - name: Upload official release tarball
-        if: ${{ startsWith(github.ref, 'refs/tags/w-v') }}
+      - name: Upload release tarball and notes
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: chat-widget-npm-package
-          path: chat-widget/${{ steps.pack.outputs.tarball }}
+          path: release-assets/*
           if-no-files-found: error
 
-      - name: Publish ${{ steps.read-package-json.outputs.name }}@${{ steps.read-package-json.outputs.version }}
-        working-directory: chat-widget
-        run: npx npm@11.12.1 publish "./${{ steps.pack.outputs.tarball }}" --provenance --tag ${{ steps.dist-tag.outputs.tag }} --access public
+  publish-chat-widget:
+    needs: build-chat-widget
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      published: ${{ steps.main-head.outputs.current != 'false' }}
+    steps:
+      - name: Use Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ needs.build-chat-widget.outputs.node-version }}
+          registry-url: https://registry.npmjs.org
+
+      - name: Download release tarball
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: chat-widget-npm-package
+          path: release-assets
+
+      - name: Skip next publish when a newer main build exists
+        id: main-head
+        if: needs.build-chat-widget.outputs.dist-tag == 'next'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ''
+          PACKAGE_NAME: '@microsoft/omnichannel-chat-widget'
+        run: |
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          next_version=$(npm view "$PACKAGE_NAME" dist-tags.next)
+          next_run=$(printf '%s\n' "$next_version" | sed -n 's/^.*-main\.\([1-9][0-9]*\)\.g[0-9a-f]\{7\}$/\1/p')
+          if [ "$head_sha" != "$GITHUB_SHA" ] || { [ -n "$next_run" ] && [ "$next_run" -ge "$GITHUB_RUN_NUMBER" ]; }; then
+            echo "::notice::Skipping an outdated next publish."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish release tarball
+        if: steps.main-head.outputs.current != 'false'
+        env:
+          RELEASE_TARBALL: ${{ needs.build-chat-widget.outputs.tarball }}
+          NPM_DIST_TAG: ${{ needs.build-chat-widget.outputs.dist-tag }}
+        run: npx npm@11.12.1 publish "release-assets/$RELEASE_TARBALL" --ignore-scripts --provenance --tag "$NPM_DIST_TAG" --access public
 
   create-chat-widget-github-release:
-    if: ${{ github.repository == 'microsoft/omnichannel-chat-widget' && startsWith(github.ref, 'refs/tags/w-v') }}
-    needs: publish-chat-widget
+    if: ${{ needs.publish-chat-widget.outputs.published == 'true' && (startsWith(github.ref, 'refs/tags/w-v') || github.ref == 'refs/heads/main') }}
+    needs: [build-chat-widget, publish-chat-widget]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checking out for ${{ github.ref }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
       - name: Download official release tarball
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: chat-widget-npm-package
           path: release-assets
 
-      - name: Extract Chat Widget release notes
-        id: changelog
-        run: |
-          VERSION="${GITHUB_REF_NAME#w-v}"
-          TARGET="## [$VERSION]"
-
-          awk -v target="$TARGET" '
-            /^# Chat-Widget[[:space:]]*$/ { in_widget=1; next }
-            in_widget && /^# / { exit }
-            in_widget && ($0 == target || index($0, target " ") == 1) { capture=1; next }
-            capture && /^## \[/ { exit }
-            capture { print }
-          ' CHANGE_LOG.md > RELEASE_NOTES.md
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if grep -q '[^[:space:]]' RELEASE_NOTES.md; then
-            echo "fallback=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::No Chat Widget changelog entry found for $VERSION. Using generated notes."
-            echo "fallback=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: Chat Widget v${{ steps.changelog.outputs.version }}
-          body_path: ${{ steps.changelog.outputs.fallback == 'false' && 'RELEASE_NOTES.md' || '' }}
-          generate_release_notes: ${{ steps.changelog.outputs.fallback == 'true' }}
+          tag_name: ${{ needs.build-chat-widget.outputs.release-tag }}
+          name: Chat Widget v${{ needs.build-chat-widget.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ github.ref == 'refs/heads/main' }}
+          body_path: ${{ github.ref != 'refs/heads/main' && 'release-assets/chat-widget-release-notes.md' || '' }}
+          generate_release_notes: ${{ github.ref == 'refs/heads/main' }}
           files: release-assets/*.tgz
           fail_on_unmatched_files: true
 
-  publish-chat-components:
+  build-chat-components:
     if: ${{ github.repository == 'microsoft/omnichannel-chat-widget' && (startsWith(github.ref, 'refs/tags/c-v') || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      version: ${{ steps.release.outputs.version }}
+      dist-tag: ${{ steps.release.outputs.tag }}
+      node-version: ${{ steps.release.outputs.node-version }}
+      release-tag: ${{ steps.release.outputs.release-tag }}
     steps:
       - name: Configure git line endings
         run: git config --global core.autocrlf true
 
       - name: Checking out for ${{ github.ref }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Use Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -197,42 +227,33 @@ jobs:
           node-version-file: .nvmrc
           registry-url: https://registry.npmjs.org
 
-      - name: Update package version from git
-        if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test release metadata
+        run: node --test .github/scripts/prepare-release.test.cjs
+
+      - name: Prepare release metadata and stable notes
+        id: release
+        run: node .github/scripts/prepare-release.cjs chat-components
+
+      - name: Set main prerelease version
+        if: github.ref == 'refs/heads/main'
         working-directory: chat-components
-        run: npx version-from-git --no-git-tag-version
-
-      - name: Read package.json
-        id: read-package-json
-        run: |
-          echo "name=$(jq -r '.name' chat-components/package.json)" >> "$GITHUB_OUTPUT"
-          echo "version=$(jq -r '.version' chat-components/package.json)" >> "$GITHUB_OUTPUT"
-
-      - name: Validate official tag
-        if: ${{ startsWith(github.ref, 'refs/tags/c-v') }}
-        run: |
-          VERSION="${{ steps.read-package-json.outputs.version }}"
-          EXPECTED_TAG="c-v${VERSION}"
-
-          if [[ "$VERSION" == *-* ]]; then
-            echo "::error::Official releases require a stable package version. Found: $VERSION"
-            exit 1
-          fi
-
-          if [[ "$GITHUB_REF_NAME" != "$EXPECTED_TAG" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match chat-components/package.json version $VERSION. Expected $EXPECTED_TAG."
-            exit 1
-          fi
+        env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.version }}
+        run: npm version "$PACKAGE_VERSION" --no-git-tag-version --ignore-scripts
 
       - name: Install packages
         if: ${{ !startsWith(github.ref, 'refs/tags/c-v') }}
         working-directory: chat-components
-        run: yarn install --network-timeout 100000
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: yarn install --ignore-scripts --network-timeout 100000
 
       - name: Install locked packages
         if: ${{ startsWith(github.ref, 'refs/tags/c-v') }}
         working-directory: chat-components
-        run: yarn install --frozen-lockfile --network-timeout 100000
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: yarn install --ignore-scripts --frozen-lockfile --network-timeout 100000
 
       - name: Build
         working-directory: chat-components
@@ -251,8 +272,10 @@ jobs:
       - name: Pack npm tarball
         id: pack
         working-directory: chat-components
+        env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.version }}
         run: |
-          PACK_OUTPUT="$(npm pack --json)"
+          PACK_OUTPUT="$(npx --yes npm@11.12.1 pack --ignore-scripts --json)"
           TARBALL="$(jq -r '.[0].filename' <<< "$PACK_OUTPUT")"
 
           if [[ -z "$TARBALL" || "$TARBALL" == "null" || ! -f "$TARBALL" ]]; then
@@ -260,64 +283,90 @@ jobs:
             exit 1
           fi
 
+          test "$(tar -xOzf "$TARBALL" package/package.json | jq -r '.version')" = "$PACKAGE_VERSION"
+          CONTENTS="$(tar -tzf "$TARBALL")"
+          grep -q '^package/lib/cjs/index.js$' <<< "$CONTENTS"
+          grep -q '^package/lib/esm/index.js$' <<< "$CONTENTS"
+          grep -q '^package/lib/types/index.d.ts$' <<< "$CONTENTS"
+          mkdir -p ../release-assets
+          cp "$TARBALL" ../release-assets/
+          if [ -f ../chat-components-release-notes.md ]; then cp ../chat-components-release-notes.md ../release-assets/; fi
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
 
-      - name: Upload official release tarball
-        if: ${{ startsWith(github.ref, 'refs/tags/c-v') }}
+      - name: Upload release tarball and notes
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: chat-components-npm-package
-          path: chat-components/${{ steps.pack.outputs.tarball }}
+          path: release-assets/*
           if-no-files-found: error
 
-      - name: Publish ${{ steps.read-package-json.outputs.name }}@${{ steps.read-package-json.outputs.version }}
-        working-directory: chat-components
-        run: npx npm@11.12.1 publish "./${{ steps.pack.outputs.tarball }}" --provenance --tag latest --access public
+  publish-chat-components:
+    needs: build-chat-components
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      published: ${{ steps.main-head.outputs.current != 'false' }}
+    steps:
+      - name: Use Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ needs.build-chat-components.outputs.node-version }}
+          registry-url: https://registry.npmjs.org
+
+      - name: Download release tarball
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: chat-components-npm-package
+          path: release-assets
+
+      - name: Skip next publish when a newer main build exists
+        id: main-head
+        if: needs.build-chat-components.outputs.dist-tag == 'next'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ''
+          PACKAGE_NAME: '@microsoft/omnichannel-chat-components'
+        run: |
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          next_version=$(npm view "$PACKAGE_NAME" dist-tags.next)
+          next_run=$(printf '%s\n' "$next_version" | sed -n 's/^.*-main\.\([1-9][0-9]*\)\.g[0-9a-f]\{7\}$/\1/p')
+          if [ "$head_sha" != "$GITHUB_SHA" ] || { [ -n "$next_run" ] && [ "$next_run" -ge "$GITHUB_RUN_NUMBER" ]; }; then
+            echo "::notice::Skipping an outdated next publish."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish release tarball
+        if: steps.main-head.outputs.current != 'false'
+        env:
+          RELEASE_TARBALL: ${{ needs.build-chat-components.outputs.tarball }}
+          NPM_DIST_TAG: ${{ needs.build-chat-components.outputs.dist-tag }}
+        run: npx npm@11.12.1 publish "release-assets/$RELEASE_TARBALL" --ignore-scripts --provenance --tag "$NPM_DIST_TAG" --access public
 
   create-chat-components-github-release:
-    if: ${{ github.repository == 'microsoft/omnichannel-chat-widget' && startsWith(github.ref, 'refs/tags/c-v') }}
-    needs: publish-chat-components
+    if: ${{ needs.publish-chat-components.outputs.published == 'true' && (startsWith(github.ref, 'refs/tags/c-v') || github.ref == 'refs/heads/main') }}
+    needs: [build-chat-components, publish-chat-components]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checking out for ${{ github.ref }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
       - name: Download official release tarball
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: chat-components-npm-package
           path: release-assets
 
-      - name: Extract Chat Components release notes
-        id: changelog
-        run: |
-          VERSION="${GITHUB_REF_NAME#c-v}"
-          TARGET="## [$VERSION]"
-
-          awk -v target="$TARGET" '
-            /^# Chat-Components[[:space:]]*$/ { in_components=1; next }
-            in_components && /^# / { exit }
-            in_components && ($0 == target || index($0, target " ") == 1) { capture=1; next }
-            capture && /^## \[/ { exit }
-            capture { print }
-          ' CHANGE_LOG.md > RELEASE_NOTES.md
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if grep -q '[^[:space:]]' RELEASE_NOTES.md; then
-            echo "fallback=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::No Chat Components changelog entry found for $VERSION. Using generated notes."
-            echo "fallback=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: Chat Components v${{ steps.changelog.outputs.version }}
-          body_path: ${{ steps.changelog.outputs.fallback == 'false' && 'RELEASE_NOTES.md' || '' }}
-          generate_release_notes: ${{ steps.changelog.outputs.fallback == 'true' }}
+          tag_name: ${{ needs.build-chat-components.outputs.release-tag }}
+          name: Chat Components v${{ needs.build-chat-components.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ github.ref == 'refs/heads/main' }}
+          body_path: ${{ github.ref != 'refs/heads/main' && 'release-assets/chat-components-release-notes.md' || '' }}
+          generate_release_notes: ${{ github.ref == 'refs/heads/main' }}
           files: release-assets/*.tgz
           fail_on_unmatched_files: true
