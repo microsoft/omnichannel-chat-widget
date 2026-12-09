@@ -762,6 +762,7 @@ All notable changes to this project will be documented in this file.
 
 ### Security
 - Pin `postcss` to `8.5.19` (CVE-2026-69153) and resolve nested `nanoid@3.3.18` (CVE-2026-67213 / CVE-2026-67214).
+- `decodeComponentString` now rebuilds only host elements and fragments, and drops script tags, `dangerouslySetInnerHTML`, `on*` props, and `javascript:` / `vbscript:` URLs from encoded component strings (CWE-502).
 
 ## [1.2.0] - 2026-08-18
 

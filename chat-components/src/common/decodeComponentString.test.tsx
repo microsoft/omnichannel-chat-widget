@@ -1,0 +1,132 @@
+import "@testing-library/jest-dom";
+
+import * as React from "react";
+
+import { cleanup, render } from "@testing-library/react";
+
+import { BroadcastService } from "../services/BroadcastService";
+import { decodeComponentString } from "./decodeComponentString";
+import { encodeComponentString } from "./encodeComponentString";
+
+const element = (type: string, props: Record<string, unknown>, key: string | null = "1") =>
+    JSON.stringify({ $$typeof: "$$Symbol:react.element", type, key, ref: null, props, _owner: null, _store: {} });
+
+const renderDecoded = (encoded: string) => render(<div data-testid="host">{decodeComponentString(encoded)}</div>);
+
+describe("decodeComponentString", () => {
+    afterEach(() => {
+        cleanup();
+        jest.restoreAllMocks();
+    });
+
+    it("decodes the documented footer override string with its style and text", () => {
+        const footer = "{\"$$typeof\":\"$$Symbol:react.element\",\"type\":\"div\",\"key\":\"1\",\"ref\":null,\"props\":{\"style\":{\"fontSize\":\"11px\",\"fontFamily\":\"Segoe UI\",\"margin\":\"10px\",\"padding\":\"2px\"},\"children\":\"© Microsoft 2022\"},\"_owner\":null,\"_store\":{}}";
+        const { getByText } = renderDecoded(footer);
+
+        const node = getByText("© Microsoft 2022");
+        expect(node.tagName).toBe("DIV");
+        expect(node).toHaveStyle({ fontSize: "11px", margin: "10px" });
+    });
+
+    it("round-trips an encodeComponentString override with nested children, fragments and a data: image", () => {
+        const icon = "data:image/png;base64,iVBORw0KGgo=";
+        const encoded = encodeComponentString(
+            <>
+                <button role="button" aria-label="Upload" className="upload" style={{ color: "white" }}>
+                    <img src={icon} alt="upload icon" />
+                    <span>Upload</span>
+                </button>
+                <a href="https://contoso.com/help" target="_blank" rel="noreferrer">Help</a>
+            </>
+        );
+        const { getByRole, getByAltText, getByText } = renderDecoded(encoded);
+
+        const button = getByRole("button", { name: "Upload" });
+        expect(button).toHaveClass("upload");
+        expect(button).toHaveStyle({ color: "white" });
+        expect(getByAltText("upload icon")).toHaveAttribute("src", icon);
+        expect(getByText("Help")).toHaveAttribute("href", "https://contoso.com/help");
+    });
+
+    it("drops dangerouslySetInnerHTML so encoded strings cannot inject raw HTML", () => {
+        const { getByTestId } = renderDecoded(element("div", { dangerouslySetInnerHTML: { __html: "<img src=x data-injected=\"1\">" } }));
+
+        expect(getByTestId("host").querySelector("[data-injected]")).toBeNull();
+        expect(getByTestId("host").firstElementChild?.innerHTML).toBe("");
+    });
+
+    it("drops string event handler props, including lowercase attributes on custom elements", () => {
+        const { getByTestId } = renderDecoded(element("x-widget", { onclick: "alert(1)", onClick: "alert(1)", title: "kept" }));
+
+        const node = getByTestId("host").firstElementChild as HTMLElement;
+        expect(node.tagName).toBe("X-WIDGET");
+        expect(node.getAttribute("onclick")).toBeNull();
+        expect(node).toHaveAttribute("title", "kept");
+    });
+
+    it.each([
+        "javascript:alert(1)",
+        " JavaScript:alert(1)",
+        "java\tscript:alert(1)",
+        "vbscript:msgbox(1)"
+    ])("drops script URLs such as %p from link props", (href) => {
+        const { getByText } = renderDecoded(element("a", { href, children: "link" }));
+
+        expect(getByText("link")).not.toHaveAttribute("href");
+    });
+
+    it.each(["script", "iframe", "object", "embed", "SCRIPT"])("does not render the blocked %s tag", (tag) => {
+        const { getByTestId } = renderDecoded(element(tag, { src: "https://contoso.com/x", children: "body" }));
+
+        expect(getByTestId("host")).toBeEmptyDOMElement();
+    });
+
+    it.each([
+        "$$Symbol:react.portal",
+        "$$Symbol:react.forward_ref",
+        "$$Symbol:react.provider",
+        "react.element"
+    ])("does not rebuild nodes marked with %p", ($$typeof) => {
+        const encoded = JSON.stringify({ $$typeof, type: "div", key: null, ref: null, props: { children: "hidden" } });
+
+        expect(decodeComponentString(encoded)).toBeNull();
+    });
+
+    it("does not rebuild elements whose type is an encoded object", () => {
+        const encoded = JSON.stringify({
+            $$typeof: "$$Symbol:react.element",
+            type: { $$typeof: "$$Symbol:react.forward_ref" },
+            key: null,
+            ref: null,
+            props: {}
+        });
+
+        expect(decodeComponentString(encoded)).toBeNull();
+    });
+
+    it("keeps safe siblings when one nested child is unsafe", () => {
+        const encoded = element("div", {
+            children: [
+                JSON.parse(element("script", { children: "alert(1)" }, null)),
+                JSON.parse(element("span", { children: "safe" }, "s"))
+            ]
+        });
+        const { getByTestId, getByText } = renderDecoded(encoded);
+
+        expect(getByText("safe").tagName).toBe("SPAN");
+        expect(getByTestId("host").querySelector("script")).toBeNull();
+    });
+
+    it("returns React nodes unchanged", () => {
+        const node = <span>live</span>;
+
+        expect(decodeComponentString(node)).toBe(node);
+    });
+
+    it("broadcasts ReactComponentParseFailed for invalid JSON", () => {
+        const spy = jest.spyOn(BroadcastService, "postMessage").mockImplementation(() => undefined);
+
+        expect(decodeComponentString("{not json")).toBeNull();
+        expect(spy).toHaveBeenCalledWith(expect.objectContaining({ eventName: "ReactComponentParseFailed" }));
+    });
+});
