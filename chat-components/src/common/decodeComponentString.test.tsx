@@ -55,18 +55,34 @@ describe("decodeComponentString", () => {
         expect(getByTestId("host").firstElementChild?.innerHTML).toBe("");
     });
 
-    it("drops string event handler props, including lowercase attributes on custom elements", () => {
-        const { getByTestId } = renderDecoded(element("x-widget", { onclick: "alert(1)", onClick: "alert(1)", title: "kept" }));
+    it.each(["x-widget", "my-element", "X-Widget"])("drops the %s custom element, because its props become DOM properties", (tag) => {
+        expect(decodeComponentString(element(tag, { title: "x" }))).toBeNull();
+        const child = JSON.parse(element(tag, { children: "inner" }));
+        const { getByTestId } = renderDecoded(element("div", { children: [child, "kept"] }));
+        expect(getByTestId("host").querySelector(tag.toLowerCase())).toBeNull();
+        expect(getByTestId("host").textContent).toBe("kept");
+    });
+
+    it("drops the is prop, so a built-in tag cannot upgrade to a custom element", () => {
+        const { getByTestId } = renderDecoded(element("div", { is: "x-widget", IS: "x-widget", title: "kept" }));
 
         const node = getByTestId("host").firstElementChild as HTMLElement;
-        expect(node.tagName).toBe("X-WIDGET");
+        expect(node.getAttribute("is")).toBeNull();
+        expect(node).toHaveAttribute("title", "kept");
+    });
+
+    it("drops string event handler props, including lowercase attributes", () => {
+        const { getByTestId } = renderDecoded(element("div", { onclick: "alert(1)", onClick: "alert(1)", title: "kept" }));
+
+        const node = getByTestId("host").firstElementChild as HTMLElement;
+        expect(node.tagName).toBe("DIV");
         expect(node.getAttribute("onclick")).toBeNull();
         expect(node).toHaveAttribute("title", "kept");
     });
 
-    it.each(["outerHTML", "innerHTML", "innerText", "outerText", "textContent", "OuterHTML"])("drops the %s DOM property prop that React 19 assigns on custom elements", (prop) => {
+    it.each(["outerHTML", "innerHTML", "innerText", "outerText", "textContent", "OuterHTML"])("drops the %s DOM property prop", (prop) => {
         const payload = "<img src=x onerror=alert(1)>";
-        const decoded = decodeComponentString(element("x-widget", { [prop]: payload, title: "kept" })) as React.ReactElement<Record<string, unknown>>;
+        const decoded = decodeComponentString(element("div", { [prop]: payload, title: "kept" })) as React.ReactElement<Record<string, unknown>>;
 
         expect(decoded.props).not.toHaveProperty(prop);
         expect(decoded.props.title).toBe("kept");

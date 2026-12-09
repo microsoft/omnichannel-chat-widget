@@ -9,10 +9,11 @@ import { ReactNode } from "react";
 // Other symbols, and tags or props that can run script, are dropped.
 const elementMarkers = ["$$Symbol:react.element", "$$Symbol:react.transitional.element"];
 const fragmentMarker = "$$Symbol:react.fragment";
-const hostTagPattern = /^[a-zA-Z][a-zA-Z0-9-]*$/;
+// Custom element names contain "-". They are rejected, because their props become DOM properties and can run upgrade code.
+const hostTagPattern = /^[a-zA-Z][a-zA-Z0-9]*$/;
 const blockedTags = new Set(["script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "link", "meta", "animate", "set"]);
-// Lower-case names. React 19 assigns props on custom elements as DOM properties, so HTML and text setters are blocked too.
-const blockedProps = new Set(["dangerouslysetinnerhtml", "ref", "key", "children", "srcdoc", "__proto__", "innerhtml", "outerhtml", "innertext", "outertext", "textcontent"]);
+// Lower-case names. "is" is blocked because it upgrades a built-in tag to a custom element. HTML and text setters are a second guard.
+const blockedProps = new Set(["dangerouslysetinnerhtml", "ref", "key", "children", "srcdoc", "__proto__", "innerhtml", "outerhtml", "innertext", "outertext", "textcontent", "is"]);
 // Lower-case names of props that the browser treats as URLs.
 const urlProps = new Set(["href", "src", "action", "formaction", "xlinkhref", "xlink:href", "poster", "data", "cite", "background", "codebase", "longdesc", "manifest", "ping", "profile", "dynsrc", "lowsrc"]);
 const ignoredUrlCharsPattern = /[\u0000-\u0020\u007f-\u00a0]/g;
