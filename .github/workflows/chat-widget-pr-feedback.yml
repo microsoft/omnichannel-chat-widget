@@ -8,6 +8,7 @@ on:
     paths:
       - 'chat-widget/**'
       - '.github/workflows/**'
+      - '.nvmrc'
 
 permissions:
   contents: read
@@ -28,9 +29,10 @@ jobs:
         with:
           script: |
             const params = { ...context.repo, pull_number: context.issue.number };
+            const { data: pullRequest } = await github.rest.pulls.get(params);
             const files = await github.paginate(github.rest.pulls.listFiles, params);
             const hasChangelog = files.some(file => file.filename === "CHANGE_LOG.md" && file.status === "modified");
-            const isEngineeringEnhancement = context.payload.pull_request.title.includes("[eng]");
+            const isEngineeringEnhancement = pullRequest.title.includes("[eng]");
             const valid = hasChangelog || isEngineeringEnhancement;
             const marker = "<!-- chat-widget-changelog-validation -->";
             const body = `${marker}\n${valid ? "Changelog validation passed." : "Please add a changelog entry for your changes."}`;

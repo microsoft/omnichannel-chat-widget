@@ -40,12 +40,14 @@ jobs:
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
-            const files = await github.paginate(github.rest.pulls.listFiles, {
+            const params = {
               ...context.repo,
               pull_number: context.issue.number
-            });
+            };
+            const { data: pullRequest } = await github.rest.pulls.get(params);
+            const files = await github.paginate(github.rest.pulls.listFiles, params);
             const hasChangelog = files.some(file => file.filename === "CHANGE_LOG.md" && file.status === "modified");
-            const isEngineeringEnhancement = context.payload.pull_request.title.includes("[eng]");
+            const isEngineeringEnhancement = pullRequest.title.includes("[eng]");
             if (!hasChangelog && !isEngineeringEnhancement) {
               core.setFailed("Please add a changelog entry for your changes.");
             }
