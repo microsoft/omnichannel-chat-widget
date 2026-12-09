@@ -11,7 +11,8 @@ const elementMarkers = ["$$Symbol:react.element", "$$Symbol:react.transitional.e
 const fragmentMarker = "$$Symbol:react.fragment";
 const hostTagPattern = /^[a-zA-Z][a-zA-Z0-9-]*$/;
 const blockedTags = new Set(["script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "link", "meta", "animate", "set"]);
-const blockedProps = new Set(["dangerouslySetInnerHTML", "ref", "key", "children", "srcDoc", "srcdoc", "__proto__"]);
+// Lower-case names. React 19 assigns props on custom elements as DOM properties, so HTML and text setters are blocked too.
+const blockedProps = new Set(["dangerouslysetinnerhtml", "ref", "key", "children", "srcdoc", "__proto__", "innerhtml", "outerhtml", "innertext", "outertext", "textcontent"]);
 // Lower-case names of props that the browser treats as URLs.
 const urlProps = new Set(["href", "src", "action", "formaction", "xlinkhref", "xlink:href", "poster", "data", "cite", "background", "codebase", "longdesc", "manifest", "ping", "profile", "dynsrc", "lowsrc"]);
 const ignoredUrlCharsPattern = /[\u0000-\u0020\u007f-\u00a0]/g;
@@ -37,7 +38,7 @@ const sanitizeProps = (props: unknown): JsonObject => {
     const safeProps: JsonObject = {};
     if (!isObject(props)) return safeProps;
     for (const [name, value] of Object.entries(props)) {
-        if (blockedProps.has(name) || /^on/i.test(name) || !isSafePropValue(name, value)) continue;
+        if (blockedProps.has(name.toLowerCase()) || /^on/i.test(name) || !isSafePropValue(name, value)) continue;
         safeProps[name] = value;
     }
     return safeProps;

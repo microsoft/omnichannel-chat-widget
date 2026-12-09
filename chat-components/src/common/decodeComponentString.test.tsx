@@ -64,6 +64,14 @@ describe("decodeComponentString", () => {
         expect(node).toHaveAttribute("title", "kept");
     });
 
+    it.each(["outerHTML", "innerHTML", "innerText", "outerText", "textContent", "OuterHTML"])("drops the %s DOM property prop that React 19 assigns on custom elements", (prop) => {
+        const payload = "<img src=x onerror=alert(1)>";
+        const decoded = decodeComponentString(element("x-widget", { [prop]: payload, title: "kept" })) as React.ReactElement<Record<string, unknown>>;
+
+        expect(decoded.props).not.toHaveProperty(prop);
+        expect(decoded.props.title).toBe("kept");
+    });
+
     it.each([
         "javascript:alert(1)",
         " JavaScript:alert(1)",
