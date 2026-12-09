@@ -21,6 +21,9 @@ jobs:
       matrix:
         package: [chat-widget, chat-components]
     steps:
+      - name: Configure git line endings
+        run: git config --global core.autocrlf true
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

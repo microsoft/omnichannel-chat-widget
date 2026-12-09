@@ -179,3 +179,25 @@ test("PR checks build and pack both prerelease packages without publish permissi
     assert.doesNotMatch(prWorkflow, /id-token:|contents: write|npm@.*publish/);
     for (const prefix of ["w-v", "c-v"]) assert.ok(workflow.includes(`'!${prefix}*-*'`));
 });
+
+test("Linux PR checkout retains the CRLF format required by package lint", () => {
+    const config = prWorkflow.match(/run: (git config --global core\.autocrlf true)/);
+    assert.ok(config, "Configure CRLF before checkout, as in the npm release builds.");
+    assert.ok(config.index < prWorkflow.indexOf("uses: actions/checkout"));
+    const dir = mkdtempSync(path.join(tmpdir(), "widget-crlf-"));
+    try {
+        execFileSync("git", ["init", "--quiet", dir]);
+        execFileSync("git", ["-C", dir, "config", "core.autocrlf", "false"]);
+        writeFileSync(path.join(dir, "source.ts"), "export const value = 1;\n");
+        execFileSync("git", ["-C", dir, "add", "source.ts"]);
+        execFileSync("git", ["-C", dir, "-c", "user.name=Release Test", "-c", "user.email=test@example.test",
+            "commit", "--quiet", "-m", "fixture"]);
+        // Use local config to avoid changing the developer's global git configuration.
+        execFileSync("git", ["-C", dir, ...config[1].split(" ").slice(1).filter(arg => arg !== "--global")]);
+        rmSync(path.join(dir, "source.ts"));
+        execFileSync("git", ["-C", dir, "restore", "--worktree", "source.ts"]);
+        assert.equal(readFileSync(path.join(dir, "source.ts"), "utf8"), "export const value = 1;\r\n");
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
