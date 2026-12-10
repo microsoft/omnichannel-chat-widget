@@ -33,9 +33,6 @@ jobs:
       - name: Validate WebChat hotfix version
         working-directory: chat-widget
         run: yarn test:webchat-version
-      - name: Fetch base branch
-        working-directory: chat-widget
-        run: git fetch origin main:main
       - name: Validate changelog
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
