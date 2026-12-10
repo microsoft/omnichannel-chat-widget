@@ -13,16 +13,40 @@ The `.github/workflows/npm-release.yml` workflow uses npm trusted publishing. It
 
 | Event | Package | Version | npm tag |
 | --- | --- | --- | --- |
-| Push to `main` | Both packages | `<base>-main.<commit>` | `latest` |
+| Push to `main` | Both packages | `<base>-main.<run>.g<sha7>` | `next` |
 | Push of `c-v<version>` | Chat Components | Exact package version | `latest` |
 | Push of `w-v<version>` | Chat Widget | Exact package version | `latest` |
 | Push to `hotfix/**` | Chat Widget | Version in `package.json` | `hotfix` |
 
-The `latest` npm tag can point to a `main` prerelease after a merge. Production applications must pin an exact stable version.
+Main prereleases do not move `latest`. Existing npm dist-tag pointers remain unchanged until the next publish for that tag.
 
 A push to `main` or `hotfix/**` builds and publishes. Official tags also install from the lockfile and run the package tests.
 
-Official `c-v*` and `w-v*` tags start only `.github/workflows/npm-release.yml`. Do not add a second tag workflow for either package.
+The build jobs have read-only permissions and no persisted checkout credentials. Dependency installation and packing disable lifecycle scripts.
+This setting also skips the install scripts of dependencies (`core-js`, `swiper`, `protobufjs`, `playwright`, `puppeteer`, `leveldown`, `sharp`). The package build uses ESLint, Babel and `tsc` only, and the `release-package-pr.yml` check builds both packages with the same setting. After the first main publish to `next`, make sure that both build jobs passed and that the published packages import.
+Separate jobs receive OIDC permission and publish the prebuilt tarballs with `--ignore-scripts`. These jobs do not check out or build repository code.
+The npm trusted-publisher workflow remains `npm-release.yml`.
+Packing and publishing use npm `11.12.1`. The pack tests exercise this version because npm 10 can run `prepare` despite `--ignore-scripts`.
+
+Main releases use the workflow run number before the commit suffix for SemVer order.
+The workflow serializes runs for each ref. Before a `next` publish, it reads the current main commit and the registry's `next` run number.
+An outdated head or an equal or newer registry run skips the publish.
+Registry or GitHub query failures stop the job.
+Only the main-push publish of this workflow sets `next`. The guard reads the run number from the `-main.<run>.g<sha7>` format. If `next` points to a version in another format, the guard ignores that version and does not hold back a newer run. Do not set `next` by hand.
+
+Only stable `c-v*` and `w-v*` tags create GitHub Releases. Main and hotfix publishes do not create GitHub Releases or tags, because the repository tag ruleset blocks new `c-v*` and `w-v*` tags from workflows.
+Manual runs support main, Chat Widget hotfix branches, and matching stable tags. Other refs fail before dependency installation.
+The manual package choice remains Chat Widget only. A main run also publishes Chat Components, as before.
+
+Official stable `c-v*` and `w-v*` tags start only `.github/workflows/npm-release.yml`. Prerelease tags do not start it.
+Do not add a second tag workflow for either package.
+
+Stable tags must match the package version, without a prerelease suffix or build metadata.
+The matching package section in `CHANGE_LOG.md` must contain visible release notes. Comments, headings, and empty markup do not count.
+The build job extracts these notes before dependency installation and stores them with the tarball.
+
+The `release-package-pr.yml` workflow runs metadata tests, builds both main prerelease packages, and checks their packed versions and module entries.
+It has read-only permissions and does not publish. Run the metadata tests locally with `node --test .github/scripts/prepare-release.test.cjs`.
 
 Do not use `workflow_dispatch` or `npm publish` for an official release.
 
@@ -92,28 +116,31 @@ Do not tag the moving `main` branch name. Do not create a lightweight tag.
 The workflow rejects these tags:
 
 - A tag that does not equal `c-v${chat-components/package.json version}`.
-- A tag for a package version that contains `-`.
+- A tag for a package version that contains `-` or `+`.
+- A tag without visible release notes in the matching package section.
 - A tag from a fork.
 
 ### 4. Workflow result
 
-The tag starts the `publish-chat-components` job. This job performs these actions:
+The tag starts the `build-chat-components` job. This read-only job performs these actions:
 
-1. Installs the locked dependencies.
-2. Builds the package.
-3. Runs the unit and CommonJS package tests.
-4. Runs `npm pack --json` one time.
-5. Stores the exact tarball as a workflow artifact.
-6. Publishes that tarball to npm with provenance.
-7. Sets the npm tag to `latest`.
+1. Checks the tag and extracts the release notes.
+2. Installs the locked dependencies with lifecycle scripts disabled.
+3. Builds the package.
+4. Runs the unit and CommonJS package tests.
+5. Runs `npx --yes npm@11.12.1 pack --ignore-scripts --json` one time.
+6. Checks the tarball version and module entries.
+7. Stores the exact tarball and notes as a workflow artifact.
+
+The `publish-chat-components` job downloads that artifact without a checkout.
+It publishes the tarball to npm with provenance and lifecycle scripts disabled. It sets the npm tag to `latest`.
 
 After npm succeeds, the `create-chat-components-github-release` job performs these actions:
 
 1. Downloads the same tarball artifact.
-2. Reads only the matching version under `# Chat-Components` in `CHANGE_LOG.md`.
-3. Uses GitHub-generated notes only when that changelog section is empty.
-4. Creates the GitHub Release for the `c-v<version>` tag.
-5. Attaches the exact npm tarball to the GitHub Release.
+2. Reads the notes that the build job extracted from the matching version under `# Chat-Components`.
+3. Creates the GitHub Release for the `c-v<version>` tag.
+4. Attaches the exact npm tarball to the GitHub Release.
 
 ### 5. Make sure that the release is correct
 
@@ -192,13 +219,16 @@ git tag -a "w-v$VERSION" "$MERGE_COMMIT" -m "Release chat-widget $VERSION"
 git push upstream "w-v$VERSION"
 ```
 
-The workflow rejects a mismatched tag or a prerelease package version.
+The workflow rejects a mismatched tag, a prerelease version, build metadata, or missing visible release notes.
 
 ### 3. Workflow result
 
-The `publish-chat-widget` job builds and tests the package. It packs one tarball and publishes that tarball to npm.
+The read-only `build-chat-widget` job checks the tag and release notes, builds and tests the package, and packs one tarball.
+It checks the tarball version and module entries. It stores the tarball and notes as an artifact.
 
-The `create-chat-widget-github-release` job downloads the same tarball. It reads notes only from the matching `# Chat-Widget` changelog section.
+The checkout-free `publish-chat-widget` job downloads the artifact and publishes the tarball to `latest` with provenance and lifecycle scripts disabled.
+
+The `create-chat-widget-github-release` job downloads the same tarball and the notes from the matching `# Chat-Widget` changelog section.
 
 The job creates the GitHub Release and attaches the npm tarball.
 
