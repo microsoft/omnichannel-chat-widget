@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 - [Docs] Document `webChatContainerProps.botAuthConfig.fallbackShowSignInCard` in the README and the `IBotAuthConfig` table: what the widget does with a bot sign-in card when the host's `setBotAuthTokenProvider` callback doesn't answer in time, and how to troubleshoot an unexpected sign-in card. (AB#6761551)
 
 ### Changed
+- Main prereleases use `next` for both packages. Stable tags retain `latest`, and Chat Widget hotfix branches retain `hotfix`.
 - Updated `@microsoft/omnichannel-chat-sdk` to the published `2.0.2-main.355218f` in the widget and automation tests. When SDK token recovery is enabled, rejected ACS polling and realtime notification requests share bounded credential renewal and replay. The widget consumes renewal notifications to keep the same active chat's token and existing saved context current for reload. This also retains the ended chat's session key for transcript and email calls after `endChat`, restores the session key for authenticated persistent chat after reload, and handles a failed voice/video call-ended request. (AB#6773561, AB#6807827)
 - Remove the unused direct `sanitize-html` dependency, previously pinned at `2.17.7` (GHSA-x3q4-9hxx-gx8m, GHSA-374f-7chj-9948, GHSA-cv27-6wvh-8x7j). No widget code imports it, and `botframework-webchat` uses its own pinned `sanitize-html@2.14.0`. Apps that import `sanitize-html` must declare it themselves instead of relying on this package to install it.
 - Add cross-repository local development guidance for GitHub Copilot (`.github/instructions/lcw-local-dev.instructions.md`).
@@ -28,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - [A11Y] Announce the text of incoming Adaptive Cards that have no `speak` property. Screen readers previously announced only "A card". (AB#6685673)
 
 ### Security
+- Build and pack both packages in read-only jobs without persisted checkout credentials. Separate checkout-free jobs publish tarballs with lifecycle scripts disabled.
 - Pin workflow actions to commit SHAs and add a seven-day Dependabot cooldown for GitHub Actions.
 - Retain reviewed audit-only finding GHSA-238p-pmpm-9mq7 (low) for the required WebChat hotfix's pinned `katex@0.16.21`.
 - Retain reviewed audit-only finding GHSA-c6wh-w8c3-cv3g (medium; fixed only in `glob@14.0.6`) for `glob@7.2.3`, reached only through `rimraf@3` in the Node-only `async-disk-cache` of the required WebChat hotfix's nested `microsoft-cognitiveservices-speech-sdk@1.17.0`.
@@ -761,7 +763,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Main prereleases use `next`. Stable tags retain `latest`.
+
 ### Security
+- Build and pack in a read-only job without persisted checkout credentials. A separate checkout-free job publishes the tarball with lifecycle scripts disabled.
 - Pin `postcss` to `8.5.19` (CVE-2026-69153) and resolve nested `nanoid@3.3.18` (CVE-2026-67213 / CVE-2026-67214).
 - `decodeComponentString` now rebuilds only plain HTML elements and fragments, and drops custom elements, `is` props, script, style, template, noscript and form tags, `dangerouslySetInnerHTML`, `innerHTML` / `outerHTML` props, `on*` props, and `javascript:` / `vbscript:` URLs from encoded component strings (CWE-502).
 
