@@ -23,6 +23,7 @@ Main prereleases do not move `latest`. Existing npm dist-tag pointers remain unc
 A push to `main` or `hotfix/**` builds and publishes. Official tags also install from the lockfile and run the package tests.
 
 The build jobs have read-only permissions and no persisted checkout credentials. Dependency installation and packing disable lifecycle scripts.
+This setting also skips the install scripts of dependencies (`core-js`, `swiper`, `protobufjs`, `playwright`, `puppeteer`, `leveldown`, `sharp`). The package build uses ESLint, Babel and `tsc` only, and the `release-package-pr.yml` check builds both packages with the same setting. After the first main publish to `next`, make sure that both build jobs passed and that the published packages import.
 Separate jobs receive OIDC permission and publish the prebuilt tarballs with `--ignore-scripts`. These jobs do not check out or build repository code.
 The npm trusted-publisher workflow remains `npm-release.yml`.
 Packing and publishing use npm `11.12.1`. The pack tests exercise this version because npm 10 can run `prepare` despite `--ignore-scripts`.
@@ -31,6 +32,7 @@ Main releases use the workflow run number before the commit suffix for SemVer or
 The workflow serializes runs for each ref. Before a `next` publish, it reads the current main commit and the registry's `next` run number.
 An outdated head or an equal or newer registry run skips the publish.
 Registry or GitHub query failures stop the job.
+Only the main-push publish of this workflow sets `next`. The guard reads the run number from the `-main.<run>.g<sha7>` format. If `next` points to a version in another format, the guard ignores that version and does not hold back a newer run. Do not set `next` by hand.
 
 Only stable `c-v*` and `w-v*` tags create GitHub Releases. Main and hotfix publishes do not create GitHub Releases or tags, because the repository tag ruleset blocks new `c-v*` and `w-v*` tags from workflows.
 Manual runs support main, Chat Widget hotfix branches, and matching stable tags. Other refs fail before dependency installation.
