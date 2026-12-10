@@ -129,7 +129,7 @@ describe("decodeComponentString", () => {
         expect(link).toHaveAttribute("href", "https://contoso.com/learn?topic=javascript:basics");
     });
 
-    it.each(["script", "iframe", "object", "embed", "SCRIPT"])("does not render the blocked %s tag", (tag) => {
+    it.each(["script", "iframe", "object", "embed", "SCRIPT", "style", "template", "noscript", "form", "FORM"])("does not render the blocked %s tag", (tag) => {
         const { getByTestId } = renderDecoded(element(tag, { src: "https://contoso.com/x", children: "body" }));
 
         expect(getByTestId("host")).toBeEmptyDOMElement();
