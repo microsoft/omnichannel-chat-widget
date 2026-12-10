@@ -63,6 +63,17 @@ describe("decodeComponentString", () => {
         expect(getByTestId("host").textContent).toBe("kept");
     });
 
+    it.each(["svg", "SVG", "math", "Math"])("drops the %s namespace root, so no SVG or MathML element is created", (tag) => {
+        expect(decodeComponentString(element(tag, { title: "x" }))).toBeNull();
+        const link = JSON.parse(element("a", { href: "https://contoso.com", children: "inner" }));
+        const root = JSON.parse(element(tag, { children: link }));
+        const { getByTestId } = renderDecoded(element("div", { children: [root, "kept"] }));
+        const host = getByTestId("host");
+        expect(host.querySelector("svg, math")).toBeNull();
+        expect(Array.from(host.querySelectorAll("*")).every((node) => node.namespaceURI === "http://www.w3.org/1999/xhtml")).toBe(true);
+        expect(host.textContent).toBe("kept");
+    });
+
     it("drops the is prop, so a built-in tag cannot upgrade to a custom element", () => {
         const { getByTestId } = renderDecoded(element("div", { is: "x-widget", IS: "x-widget", title: "kept" }));
 

@@ -11,7 +11,9 @@ const elementMarkers = ["$$Symbol:react.element", "$$Symbol:react.transitional.e
 const fragmentMarker = "$$Symbol:react.fragment";
 // Custom element names contain "-". They are rejected, because their props become DOM properties and can run upgrade code.
 const hostTagPattern = /^[a-zA-Z][a-zA-Z0-9]*$/;
-const blockedTags = new Set(["script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "link", "meta", "animate", "set", "style", "template", "noscript", "form"]);
+// "svg" and "math" are blocked because React switches child elements to the SVG or MathML namespace only below them.
+// Without these roots, SVG and MathML names render as inert HTML unknown elements.
+const blockedTags = new Set(["script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "link", "meta", "animate", "set", "style", "template", "noscript", "form", "svg", "math"]);
 // Lower-case names. "is" is blocked because it upgrades a built-in tag to a custom element. HTML and text setters are a second guard.
 const blockedProps = new Set(["dangerouslysetinnerhtml", "ref", "key", "children", "srcdoc", "__proto__", "innerhtml", "outerhtml", "innertext", "outertext", "textcontent", "is"]);
 // Lower-case names of props that the browser treats as URLs.
