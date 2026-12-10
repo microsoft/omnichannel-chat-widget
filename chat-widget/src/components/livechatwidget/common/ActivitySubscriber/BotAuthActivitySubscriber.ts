@@ -43,40 +43,44 @@ const extractSasUrl = async (attachment: any) => {
 };
 
 const fetchBotAuthConfig = async (retries: number, interval: number, fallback?: boolean): Promise<any> => {
-    TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
-        Event: TelemetryEvent.SetBotAuthProviderFetchConfig,
-    });
-
-    const botAuthConfigRequestEvent: ICustomEvent = { eventName: BroadcastEvent.BotAuthConfigRequest };
-    BroadcastService.postMessage(botAuthConfigRequestEvent);
-    
     let response: boolean | undefined;
+    // One subscription for the whole wait, created before the first request so no response is missed.
+    // Undefined responses mean "not ready yet" and are ignored.
     const listener = BroadcastService.getMessageByEventName(BroadcastEvent.BotAuthConfigResponse)
         .subscribe((data) => {
-            response = data.payload?.response !== undefined ? data.payload?.response : response;
-            listener.unsubscribe();
+            if (data?.payload?.response !== undefined) {
+                response = data.payload.response;
+            }
         });
 
-    if (retries === 1) { // Base Case
-        if (response !== undefined) {
-            return response;
-        }
-        if (fallback !== undefined) {
-            TelemetryHelper.logLoadingEvent(LogLevel.WARN, {
-                Event: TelemetryEvent.SetBotAuthProviderNotFound,
-                Description: `Failed to fetch bot auth config after maximum retries. Using fallback value: ${fallback}`
+    try {
+        for (let attempt = 0; attempt < retries; attempt++) {
+            TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
+                Event: TelemetryEvent.SetBotAuthProviderFetchConfig,
             });
-            return fallback;
+
+            const botAuthConfigRequestEvent: ICustomEvent = { eventName: BroadcastEvent.BotAuthConfigRequest };
+            BroadcastService.postMessage(botAuthConfigRequestEvent);
+
+            // Every attempt, including the last, waits for the async response before checking.
+            await delay(interval);
+
+            if (response !== undefined) {
+                return response;
+            }
         }
-        throw new Error("Failed to fetch bot auth config after maximum retries");
-    }
-    await delay(interval);
-
-    if (response !== undefined) {
-        return response;
+    } finally {
+        listener.unsubscribe();
     }
 
-    return await fetchBotAuthConfig(--retries, interval, fallback);
+    if (fallback !== undefined) {
+        TelemetryHelper.logLoadingEvent(LogLevel.WARN, {
+            Event: TelemetryEvent.SetBotAuthProviderNotFound,
+            Description: `Failed to fetch bot auth config after maximum retries. Using fallback value: ${fallback}`
+        });
+        return fallback;
+    }
+    throw new Error("Failed to fetch bot auth config after maximum retries");
 };
 
 export class BotAuthActivitySubscriber implements IActivitySubscriber {
