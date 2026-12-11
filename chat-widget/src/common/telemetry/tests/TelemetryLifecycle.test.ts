@@ -13,10 +13,17 @@ describe("telemetry registration lifecycle", () => {
         BroadcastServiceInitialize(`telemetry-lifecycle-${Date.now()}`);
     });
 
-    afterEach(async () => {
+    afterEach(() => {
         disposers.splice(0).forEach(dispose => dispose());
-        // The last registration releases through a zero-delay timer and a channel round trip.
-        await new Promise(resolve => setTimeout(resolve, 25));
+        // A new subscribed registration releases every retiring registration, including one that a test disposed.
+        const disposeSentinel = register();
+        disposers.pop();
+        // The last registration releases after a channel round trip or its fallback timer.
+        // Fake timers run that fallback now, so cleanup does not depend on channel latency.
+        jest.useFakeTimers();
+        disposeSentinel();
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
         BroadcastService.disposeChannel();
     });
 
