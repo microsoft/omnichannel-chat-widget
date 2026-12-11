@@ -192,9 +192,9 @@ What the customer sees:
 
 **Troubleshooting: a signed-in customer sometimes sees the sign-in card.** The `setBotAuthTokenProvider` callback probably didn't answer in time. Look for `SetBotAuthProviderNotFound` in the widget telemetry. To fix it:
 
-1. Call `callback(...)` on every code path of the function, including error paths. If the function throws before it calls `callback(...)`, the widget gets no answer.
-1. Make the whole function finish quickly. With the live chat widget 2.0 script, the widget gets the `callback(...)` value only after the function finishes, so slow work after `callback(...)` still delays the answer. For a sign-in card that your page already completed, call `callback({show: false})` and return at once. Otherwise, complete the token exchange, then call `callback(...)` with its result.
-1. If the function is correct but can't finish in the total wait (about 3 seconds by default), increase `fetchBotAuthConfigRetries` or `fetchBotAuthConfigRetryInterval`.
+1. Call `callback(...)` on every code path of the function, including error paths. If the function throws before it calls `callback(...)`, the widget gets no answer, waits until the wait ends, and then `fallbackShowSignInCard` decides.
+1. Call `callback(...)` as soon as you have the result, and return promptly. Older live chat widget 2.0 scripts deliver the `callback(...)` value only after the function returns, so slow work after `callback(...)` still delays the answer. For a sign-in card that your page already completed, call `callback({show: false})` and return at once. Otherwise, complete the token exchange, then call `callback(...)` with its result.
+1. If the function is correct but can't finish in the total wait (about 3 seconds by default, or up to 6 seconds when the host reports a registered callback), increase `fetchBotAuthConfigRetries` or `fetchBotAuthConfigRetryInterval`. Setting either value turns off the 6-second extension, so the wait is exactly `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval`.
 1. If your function passes a token to the bot for every customer before the chat needs it (bot SSO works), set `fallbackShowSignInCard: false`. Signing the customer in to your page, or using authenticated chat, doesn't by itself sign the customer in to the bot.
 
 For the host-side callback, see [Pass authentication token to bot during single sign-on in live chat](https://learn.microsoft.com/dynamics365/customer-service/develop/pass-auth-token-sso-live-chat).

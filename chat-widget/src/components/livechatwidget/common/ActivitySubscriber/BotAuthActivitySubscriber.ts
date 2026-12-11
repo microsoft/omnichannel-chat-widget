@@ -63,14 +63,14 @@ const fetchBotAuthConfig = async (retries: number, interval: number, fallback?: 
             }
         });
 
-    // Without the host's provider flag, the wait is exactly retries x interval, as before.
+    // Without the host's provider flag, the wait is retries x interval (3 s by default).
     const maxAttempts = () => (allowExtendedWait && providerRegistered)
         ? Math.max(retries, Math.ceil(EXTENDED_BOT_AUTH_WAIT_MS / interval))
         : retries;
     const logWaitEnded = (attempts: number, outcome: string) => {
         TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
             Event: TelemetryEvent.SetBotAuthProviderFetchConfig,
-            Description: `Bot auth config wait ended. outcome: ${outcome}, attempts: ${attempts}, waitMs: ${Date.now() - startTime}, providerRegistered: ${providerRegistered}, extendedWait: ${maxAttempts() > retries}`
+            Description: `Bot auth config wait ended. outcome: ${outcome}, response: ${response}, attempts: ${attempts}, waitMs: ${Date.now() - startTime}, providerRegistered: ${providerRegistered}, extendedWait: ${maxAttempts() > retries}`
         });
     };
 

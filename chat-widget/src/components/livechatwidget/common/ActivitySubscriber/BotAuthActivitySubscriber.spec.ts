@@ -156,7 +156,7 @@ describe("BotAuthActivitySubscriber", () => {
             expect(await result).toBe(activity);
             expect(configRequestCount()).toBe(EXTENDED_BOT_AUTH_WAIT_MS / 1000);
             expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-                Description: expect.stringContaining("outcome: noResponse, attempts: 6, waitMs: 6000, providerRegistered: true, extendedWait: true")
+                Description: expect.stringContaining("outcome: noResponse, response: undefined, attempts: 6, waitMs: 6000, providerRegistered: true, extendedWait: true")
             }));
         });
 
@@ -175,29 +175,36 @@ describe("BotAuthActivitySubscriber", () => {
         });
     });
 
-    // The host answers {show: false} at answerAtMs, after an earlier "not ready" reply with or without the provider flag.
+    // The host answers response at answerAtMs, after an earlier "not ready" reply with or without the provider flag.
     it.each([
-        [1000, true, "hides"],
-        [1000, false, "hides"],
-        [4000, true, "hides"],
-        [4000, false, "falls back"],
-        [7000, true, "falls back"],
-        [7000, false, "falls back"]
-    ])("host answers at %i ms with functionIsSet %s: %s", async (answerAtMs, functionIsSet, outcome) => {
+        [false, 1000, true, "hides"],
+        [false, 1000, false, "hides"],
+        [false, 4000, true, "hides"],
+        [false, 4000, false, "falls back"],
+        [false, 7000, true, "falls back"],
+        [false, 7000, false, "falls back"],
+        [true, 1000, true, "shows"]
+    ])("host answers %s at %i ms with functionIsSet %s: %s", async (answer, answerAtMs, functionIsSet, outcome) => {
         const { activity, result } = await startApply();
 
         subscriptions
             .filter(s => s.active)
             .forEach(s => s.callback({ eventName: BroadcastEvent.BotAuthConfigResponse, payload: functionIsSet ? { response: undefined, functionIsSet: true } : { response: undefined } }));
         await advance(answerAtMs);
-        emitResponse(false);
+        emitResponse(answer);
         await advance(EXTENDED_BOT_AUTH_WAIT_MS);
 
         expect(await result).toBe(outcome === "hides" ? undefined : activity);
         expect(subscriptions.every(s => !s.active)).toBe(true);
+        expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            Description: expect.stringContaining(outcome === "falls back" ? "outcome: noResponse, response: undefined" : `outcome: response, response: ${answer}`)
+        }));
+        if (outcome === "shows") {
+            expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.SetBotAuthProviderDisplayCard }));
+        }
     });
 
-    it("keeps the original wait without the provider flag", async () => {
+    it("keeps the 3 s base wait without the provider flag", async () => {
         const { activity, result } = await startApply();
 
         await advance(3000);
@@ -205,7 +212,7 @@ describe("BotAuthActivitySubscriber", () => {
         expect(await result).toBe(activity);
         expect(configRequestCount()).toBe(3);
         expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-            Description: expect.stringContaining("outcome: noResponse, attempts: 3, waitMs: 3000, providerRegistered: false, extendedWait: false")
+            Description: expect.stringContaining("outcome: noResponse, response: undefined, attempts: 3, waitMs: 3000, providerRegistered: false, extendedWait: false")
         }));
     });
 });
