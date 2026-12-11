@@ -230,6 +230,8 @@ export enum TelemetryEvent {
     ProactiveChatClosed = "ProactiveChatClosed",
     ReconnectChatContinueConversation = "ReconnectChatContinueConversation",
     ReconnectChatStartNewConversation = "ReconnectChatStartNewConversation",
+    ReconnectChatPreviousChatCloseCompleted = "ReconnectChatPreviousChatCloseCompleted",
+    ReconnectChatPreviousChatCloseFailed = "ReconnectChatPreviousChatCloseFailed",
     ReconnectChatMinimize = "ReconnectChatMinimize",
 
     MessageSent = "MessageSent",

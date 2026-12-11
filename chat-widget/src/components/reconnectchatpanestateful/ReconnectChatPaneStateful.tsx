@@ -35,12 +35,32 @@ export const ReconnectChatPaneStateful = (props: IReconnectChatPaneStatefulParam
 
     const { reconnectChatProps, initStartChat } = props;
 
+    const closePreviousChat = async (reconnectId: string): Promise<void> => {
+        try {
+            await facadeChatSDK.closeReconnectChat(reconnectId);
+            TelemetryHelper.logActionEvent(LogLevel.INFO, {
+                Event: TelemetryEvent.ReconnectChatPreviousChatCloseCompleted,
+                Description: "Previous reconnectable chat close request completed."
+            });
+        } catch (error) {
+            TelemetryHelper.logActionEvent(LogLevel.ERROR, {
+                Event: TelemetryEvent.ReconnectChatPreviousChatCloseFailed,
+                Description: "Previous reconnectable chat cleanup failed; new chat startup was not blocked.",
+                ExceptionDetails: { exception: error instanceof Error ? error.name : typeof error }
+            });
+        }
+    };
+
     const startChat = async (continueChat: boolean) => {
         dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
         if (continueChat && state.appStates.reconnectId) {
             const optionalParams: StartChatOptionalParams = { reconnectId: state.appStates.reconnectId };
             await initStartChat(optionalParams);
         } else {
+            if (!continueChat && state.appStates.reconnectId) {
+                // Capture the old target before resetting state, without waiting for cleanup.
+                void closePreviousChat(state.appStates.reconnectId);
+            }
             dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
             if (state?.domainStates?.initialChatSdkRequestId) {
                 chatSDK.requestId = state?.domainStates?.initialChatSdkRequestId;

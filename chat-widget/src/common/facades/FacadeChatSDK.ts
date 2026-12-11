@@ -657,6 +657,22 @@ export class FacadeChatSDK {
 
     }
 
+    /**
+     * Closes an old reconnectable session using only the existing authenticated token.
+     * Background cleanup must not refresh authentication alongside the new chat's startup.
+     */
+    public async closeReconnectChat(reconnectId: string): Promise<void> {
+        const authenticatedUserToken = this.token;
+        if (!this.isAuthenticated || !authenticatedUserToken || this.isTokenExpired()) {
+            throw new Error("A valid authenticated token is required to close the previous reconnectable chat.");
+        }
+
+        await this.chatSDK.OCClient.sessionClose(reconnectId, {
+            isReconnectChat: true,
+            authenticatedUserToken
+        });
+    }
+
     public async fetchPersistentConversationHistory(getPersistentChatHistoryOptionalParams: GetPersistentChatHistoryOptionalParams = {}): Promise<GetPersistentChatHistoryResponse> {
         return this.validateAndExecuteCall("getPersistentChatHistory", () => this.chatSDK.getPersistentChatHistory(getPersistentChatHistoryOptionalParams));
     }
