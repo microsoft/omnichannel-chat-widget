@@ -507,6 +507,88 @@ describe("FacadeChatSDK", () => {
         });
     });
 
+    describe("closeReconnectChat", () => {
+        let mockSessionClose: jest.Mock;
+
+        beforeEach(() => {
+            mockSessionClose = jest.fn().mockResolvedValue(undefined);
+            Object.defineProperty(facadeChatSDK.getChatSDK(), "OCClient", {
+                configurable: true,
+                value: { sessionClose: mockSessionClose }
+            });
+            const jwt = getJWTToken();
+            facadeChatSDK["token"] = jwt.token;
+            facadeChatSDK["expiration"] = jwt.expiration;
+            facadeChatSDK.getChatSDK().requestId = "new-chat-request-id";
+            (handleAuthentication as jest.Mock).mockClear();
+        });
+
+        it("uses the existing token and previous reconnect id without refreshing authentication", async () => {
+            const token = facadeChatSDK["token"];
+
+            await facadeChatSDK.closeReconnectChat("previous-reconnect-id");
+
+            expect(mockSessionClose).toHaveBeenCalledWith("previous-reconnect-id", {
+                isReconnectChat: true,
+                authenticatedUserToken: token
+            });
+            expect(handleAuthentication).not.toHaveBeenCalled();
+            expect(facadeChatSDK["token"]).toBe(token);
+            expect(facadeChatSDK.getChatSDK().requestId).toBe("new-chat-request-id");
+        });
+
+        it.each(["missing token", "expired token", "unauthenticated user"])("rejects cleanup for %s without refreshing or sending an anonymous close", async (condition) => {
+            if (condition === "missing token") {
+                facadeChatSDK["token"] = "";
+            } else if (condition === "expired token") {
+                facadeChatSDK["expiration"] = Math.floor(Date.now() / 1000) - 10;
+            } else {
+                facadeChatSDK["isAuthenticated"] = false;
+            }
+            const token = facadeChatSDK["token"];
+
+            await expect(facadeChatSDK.closeReconnectChat("previous-reconnect-id"))
+                .rejects.toThrow("A valid authenticated token is required");
+
+            expect(mockSessionClose).not.toHaveBeenCalled();
+            expect(handleAuthentication).not.toHaveBeenCalled();
+            expect(facadeChatSDK["token"]).toBe(token);
+            expect(facadeChatSDK.getChatSDK().requestId).toBe("new-chat-request-id");
+        });
+
+        it("uses the SDK token captured with the reconnect context when reauthentication is disabled", async () => {
+            facadeChatSDK["disableReauthentication"] = true;
+            facadeChatSDK["token"] = "";
+            facadeChatSDK["expiration"] = 0;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const sdk = facadeChatSDK.getChatSDK() as any;
+            jest.spyOn(sdk, "getChatReconnectContext").mockResolvedValue({ reconnectId: "previous-reconnect-id" });
+            sdk.authenticatedUserToken = "sdk-token";
+
+            await facadeChatSDK.getChatReconnectContext();
+            // The widget clears the SDK token right after fetching the reconnect context.
+            sdk.authenticatedUserToken = null;
+            (handleAuthentication as jest.Mock).mockClear();
+
+            await facadeChatSDK.closeReconnectChat("previous-reconnect-id");
+
+            expect(mockSessionClose).toHaveBeenCalledWith("previous-reconnect-id", {
+                isReconnectChat: true,
+                authenticatedUserToken: "sdk-token"
+            });
+            expect(handleAuthentication).not.toHaveBeenCalled();
+        });
+
+        it("propagates close failures without changing the new chat request", async () => {
+            mockSessionClose.mockRejectedValue(new Error("close failed"));
+
+            await expect(facadeChatSDK.closeReconnectChat("previous-reconnect-id")).rejects.toThrow("close failed");
+
+            expect(handleAuthentication).not.toHaveBeenCalled();
+            expect(facadeChatSDK.getChatSDK().requestId).toBe("new-chat-request-id");
+        });
+    });
+
     describe("Error handling and edge cases", () => {
         it("should preserve authentication state after failed startChat", async () => {
             const jwt = getJWTToken();
