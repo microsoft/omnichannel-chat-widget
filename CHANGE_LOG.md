@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 ### Security
 - Build and pack both packages in read-only jobs without persisted checkout credentials. Separate checkout-free jobs publish tarballs with lifecycle scripts disabled.
 - Pin workflow actions to commit SHAs and add a seven-day Dependabot cooldown for GitHub Actions.
+- Pin the issue-to-ADO sync action to the `v2.5` commit SHA instead of the mutable `master` branch ref (upstream renamed it to `main`).
 - Retain reviewed audit-only finding GHSA-238p-pmpm-9mq7 (low) for the required WebChat hotfix's pinned `katex@0.16.21`.
 - Retain reviewed audit-only finding GHSA-c6wh-w8c3-cv3g (medium; fixed only in `glob@14.0.6`) for `glob@7.2.3`, reached only through `rimraf@3` in the Node-only `async-disk-cache` of the required WebChat hotfix's nested `microsoft-cognitiveservices-speech-sdk@1.17.0`.
 - Pin `dompurify` to `3.5.0` (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q, GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr, GHSA-c6gr-qvv4-5v3f). Retain reviewed audit-only findings for the required WebChat hotfix's nested `sanitize-html@2.14.0` (GHSA-x3q4-9hxx-gx8m, GHSA-cv27-6wvh-8x7j) and `markdown-it@13.0.2` (GHSA-r7fv-28h4-cvq7, GHSA-vfgh-jcmw-g37q).
