@@ -41,6 +41,8 @@ export class FacadeChatSDK {
     private getAuthToken?: (authClientFunction?: string) => Promise<string | null>;
     private sdkMocked: boolean;
     private disableReauthentication: boolean;
+    // SDK token observed when the reconnect context was fetched, before the widget clears it from the SDK.
+    private reconnectCleanupToken: string | null = null;
 
     // Stays true so CASE 1 re-triggers on every startChat to set deferInitialAuth
     private pendingMidAuthUnauthenticatedState = false;
@@ -56,6 +58,7 @@ export class FacadeChatSDK {
     public destroy() {
         this.token = null;
         this.expiration = 0;
+        this.reconnectCleanupToken = null;
         if (isMidAuthEnabled(this.chatConfig)) {
             this.pendingMidAuthUnauthenticatedState = false;
             this.isAuthenticated = true;
@@ -454,7 +457,11 @@ export class FacadeChatSDK {
     }
 
     public async getChatReconnectContext(optionalParams: ChatReconnectOptionalParams = {}): Promise<ChatReconnectContext> {
-        return this.validateAndExecuteCall("getChatReconnectContext", () => this.chatSDK.getChatReconnectContext(optionalParams));
+        const reconnectChatContext = await this.validateAndExecuteCall("getChatReconnectContext", () => this.chatSDK.getChatReconnectContext(optionalParams));
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const sdkToken = (this.chatSDK as any)?.authenticatedUserToken;
+        this.reconnectCleanupToken = this.isAuthenticated && !isNullOrEmptyString(sdkToken) ? sdkToken : null;
+        return reconnectChatContext;
     }
 
     public async startChat(optionalParams: StartChatOptionalParams = {}): Promise<void> {
@@ -662,8 +669,15 @@ export class FacadeChatSDK {
      * Background cleanup must not refresh authentication alongside the new chat's startup.
      */
     public async closeReconnectChat(reconnectId: string): Promise<void> {
-        const authenticatedUserToken = this.token;
-        if (!this.isAuthenticated || !authenticatedUserToken || this.isTokenExpired()) {
+        let authenticatedUserToken: string | null = null;
+        if (this.isTokenSet()) {
+            authenticatedUserToken = this.isTokenExpired() ? null : this.token;
+        } else if (this.disableReauthentication) {
+            // The facade does not track tokens when reauthentication is disabled; reuse the one the SDK already held.
+            authenticatedUserToken = this.reconnectCleanupToken;
+        }
+
+        if (!this.isAuthenticated || !authenticatedUserToken) {
             throw new Error("A valid authenticated token is required to close the previous reconnectable chat.");
         }
 
