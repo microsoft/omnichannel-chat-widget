@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { BroadcastEvent, TelemetryEvent } from "../../../../common/telemetry/TelemetryConstants";
-import { BotAuthActivitySubscriber } from "./BotAuthActivitySubscriber";
+import { BotAuthActivitySubscriber, EXTENDED_BOT_AUTH_WAIT_MS } from "./BotAuthActivitySubscriber";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { TelemetryHelper } from "../../../../common/telemetry/TelemetryHelper";
 
@@ -58,8 +58,8 @@ describe("BotAuthActivitySubscriber", () => {
     const configRequestCount = () => (BroadcastService.postMessage as jest.Mock).mock.calls
         .filter(([event]) => event.eventName === BroadcastEvent.BotAuthConfigRequest).length;
 
-    const startApply = async (fallbackShowSignInCard?: boolean) => {
-        const subscriber = new BotAuthActivitySubscriber({ fallbackShowSignInCard });
+    const startApply = async (fallbackShowSignInCard?: boolean, options: { fetchBotAuthConfigRetries?: number; fetchBotAuthConfigRetryInterval?: number } = {}) => {
+        const subscriber = new BotAuthActivitySubscriber({ fallbackShowSignInCard, ...options });
         subscriber.observer = { next: jest.fn() };
         const activity = signInActivity();
         const result = subscriber.apply(activity);
@@ -126,5 +126,60 @@ describe("BotAuthActivitySubscriber", () => {
         expect(configRequestCount()).toBe(3);
         expect(subscriptions).toHaveLength(1);
         expect(subscriptions[0].active).toBe(false);
+    });
+
+    describe("when the host reports a registered provider (functionIsSet: true)", () => {
+        const emitNotReady = () => subscriptions
+            .filter(s => s.active)
+            .forEach(s => s.callback({ eventName: BroadcastEvent.BotAuthConfigResponse, payload: { response: undefined, functionIsSet: true } }));
+
+        it("waits up to EXTENDED_BOT_AUTH_WAIT_MS and hides the card when false arrives in that time", async () => {
+            const { result } = await startApply();
+
+            emitNotReady();
+            await advance(4000);
+            expect(configRequestCount()).toBe(5);
+
+            emitResponse(false);
+            await advance(1000);
+
+            expect(await result).toBeUndefined();
+            expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.SetBotAuthProviderHideCard }));
+        });
+
+        it("shows the card when the extended wait expires without an answer", async () => {
+            const { activity, result } = await startApply();
+
+            emitNotReady();
+            await advance(EXTENDED_BOT_AUTH_WAIT_MS);
+
+            expect(await result).toBe(activity);
+            expect(configRequestCount()).toBe(EXTENDED_BOT_AUTH_WAIT_MS / 1000);
+            expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+                Description: expect.stringContaining("outcome: noResponse, attempts: 6, waitMs: 6000, providerRegistered: true, extendedWait: true")
+            }));
+        });
+
+        it("doesn't extend a wait the customer configured", async () => {
+            const { activity, result } = await startApply(undefined, { fetchBotAuthConfigRetries: 3, fetchBotAuthConfigRetryInterval: 1000 });
+
+            emitNotReady();
+            await advance(3000);
+
+            expect(await result).toBe(activity);
+            expect(configRequestCount()).toBe(3);
+        });
+    });
+
+    it("keeps the original wait without the provider flag", async () => {
+        const { activity, result } = await startApply();
+
+        await advance(3000);
+
+        expect(await result).toBe(activity);
+        expect(configRequestCount()).toBe(3);
+        expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            Description: expect.stringContaining("outcome: noResponse, attempts: 3, waitMs: 3000, providerRegistered: false, extendedWait: false")
+        }));
     });
 });

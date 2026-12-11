@@ -42,19 +42,40 @@ const extractSasUrl = async (attachment: any) => {
     return sasUrl;
 };
 
-const fetchBotAuthConfig = async (retries: number, interval: number, fallback?: boolean): Promise<any> => {
+// Total wait when the host reports a registered bot auth token provider (`functionIsSet: true`).
+// Covers SSO token exchanges measured at 2.6-4.9 s. Kept short because activities are processed
+// serially, so later messages wait behind the sign-in card.
+export const EXTENDED_BOT_AUTH_WAIT_MS = 6000;
+
+const fetchBotAuthConfig = async (retries: number, interval: number, fallback?: boolean, allowExtendedWait = false): Promise<any> => {
     let response: boolean | undefined;
+    let providerRegistered = false;
+    const startTime = Date.now();
     // One subscription for the whole wait, created before the first request so no response is missed.
     // Undefined responses mean "not ready yet" and are ignored.
     const listener = BroadcastService.getMessageByEventName(BroadcastEvent.BotAuthConfigResponse)
         .subscribe((data) => {
+            if (data?.payload?.functionIsSet === true) {
+                providerRegistered = true;
+            }
             if (data?.payload?.response !== undefined) {
                 response = data.payload.response;
             }
         });
 
+    // Without the host's provider flag, the wait is exactly retries x interval, as before.
+    const maxAttempts = () => (allowExtendedWait && providerRegistered)
+        ? Math.max(retries, Math.ceil(EXTENDED_BOT_AUTH_WAIT_MS / interval))
+        : retries;
+    const logWaitEnded = (attempts: number, outcome: string) => {
+        TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
+            Event: TelemetryEvent.SetBotAuthProviderFetchConfig,
+            Description: `Bot auth config wait ended. outcome: ${outcome}, attempts: ${attempts}, waitMs: ${Date.now() - startTime}, providerRegistered: ${providerRegistered}, extendedWait: ${maxAttempts() > retries}`
+        });
+    };
+
     try {
-        for (let attempt = 0; attempt < retries; attempt++) {
+        for (let attempt = 0; attempt < maxAttempts(); attempt++) {
             TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
                 Event: TelemetryEvent.SetBotAuthProviderFetchConfig,
             });
@@ -66,9 +87,11 @@ const fetchBotAuthConfig = async (retries: number, interval: number, fallback?: 
             await delay(interval);
 
             if (response !== undefined) {
+                logWaitEnded(attempt + 1, "response");
                 return response;
             }
         }
+        logWaitEnded(maxAttempts(), "noResponse");
     } finally {
         listener.unsubscribe();
     }
@@ -89,11 +112,14 @@ export class BotAuthActivitySubscriber implements IActivitySubscriber {
     private fetchBotAuthConfigRetries;
     private fetchBotAuthConfigRetryInterval;
     private fallbackShowSignInCard?: boolean;
+    private allowExtendedWait: boolean;
 
     constructor(optionalParams: IBotAuthActivitySubscriberOptionalParams = {}) {
         this.signInCardSeen = new Set();
         this.fetchBotAuthConfigRetries = 3;
         this.fetchBotAuthConfigRetryInterval = 1000;
+        // A wait the customer configured explicitly is never extended.
+        this.allowExtendedWait = !optionalParams.fetchBotAuthConfigRetries && !optionalParams.fetchBotAuthConfigRetryInterval;
 
         if (optionalParams.fetchBotAuthConfigRetries) {
             this.fetchBotAuthConfigRetries = optionalParams.fetchBotAuthConfigRetries;
@@ -147,7 +173,7 @@ export class BotAuthActivitySubscriber implements IActivitySubscriber {
             BroadcastService.postMessage(event);
         }
         try {
-            const response = await fetchBotAuthConfig(this.fetchBotAuthConfigRetries, this.fetchBotAuthConfigRetryInterval, this.fallbackShowSignInCard);
+            const response = await fetchBotAuthConfig(this.fetchBotAuthConfigRetries, this.fetchBotAuthConfigRetryInterval, this.fallbackShowSignInCard, this.allowExtendedWait);
             if (response === false) {
                 TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
                     Event: TelemetryEvent.SetBotAuthProviderHideCard,

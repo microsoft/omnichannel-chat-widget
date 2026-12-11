@@ -187,7 +187,7 @@ This interface was manually aggregated from WebChat's repo, since WebChat doesn'
 | Property | Type | Required | Description | Default |
 | - | - | - | - | - |
 | fetchBotAuthConfigRetries | number | No | Number of attempts to get the bot authentication configuration (the host's `setBotAuthTokenProvider` result) when a sign-in card arrives | 3 |
-| fetchBotAuthConfigRetryInterval | number | No | Time in milliseconds to wait after each attempt, including the last, to get the bot authentication configuration. The total wait is `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval` (about 3 seconds by default) | 1000 |
+| fetchBotAuthConfigRetryInterval | number | No | Time in milliseconds to wait after each attempt, including the last, to get the bot authentication configuration. The total wait is `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval` (about 3 seconds by default). If neither value is set and the host reports a registered `setBotAuthTokenProvider` callback, the wait is up to 6 seconds | 1000 |
 | fallbackShowSignInCard | boolean | No | What to do with the sign-in card when the bot authentication configuration isn't received after all attempts. `true`: show the card. `false`: hide the card. Not set: the widget logs `SetBotAuthProviderNotFound` and shows the card. See [Bot authentication and the sign-in card](../../chat-widget/README.md#bot-authentication-and-the-sign-in-card) | - |
 
 ### [IAdaptiveCardStyles](https://github.com/microsoft/omnichannel-chat-widget/blob/main/chat-widget/src/components/webchatcontainerstateful/interfaces/IAdaptiveCardStyles.ts)

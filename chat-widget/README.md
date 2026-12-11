@@ -149,7 +149,7 @@ A typescript sample widget can be found [here](https://github.com/microsoft/omni
 
 A bot that uses single sign-on (SSO) can send a sign-in (OAuth) card. The host page decides whether the widget shows the card. It passes a callback to the Omnichannel SDK method [`setBotAuthTokenProvider`](https://learn.microsoft.com/dynamics365/customer-service/develop/reference/methods/setbotauthtokenprovider), and the callback calls `callback({show: false})` for a customer who is already signed in.
 
-When a sign-in card arrives, the widget asks the host for this result. It tries `fetchBotAuthConfigRetries` times (default `3`), `fetchBotAuthConfigRetryInterval` milliseconds apart (default `1000`), and waits one interval after each attempt, including the last. The total wait is `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval`, about 3 seconds by default. If the host doesn't answer in that time, `fallbackShowSignInCard` decides what happens:
+When a sign-in card arrives, the widget asks the host for this result. It tries `fetchBotAuthConfigRetries` times (default `3`), `fetchBotAuthConfigRetryInterval` milliseconds apart (default `1000`), and waits one interval after each attempt, including the last. The total wait is `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval`, about 3 seconds by default. If you set neither value and the host reports a registered `setBotAuthTokenProvider` callback (`functionIsSet: true`), the widget waits up to 6 seconds instead. If the host doesn't answer in that time, `fallbackShowSignInCard` decides what happens:
 
 | `fallbackShowSignInCard` | Card when the host doesn't answer in time | Telemetry |
 | --- | --- | --- |
