@@ -160,8 +160,12 @@ describe("BotAuthActivitySubscriber", () => {
             }));
         });
 
-        it("doesn't extend a wait the customer configured", async () => {
-            const { activity, result } = await startApply(undefined, { fetchBotAuthConfigRetries: 3, fetchBotAuthConfigRetryInterval: 1000 });
+        it.each([
+            [{ fetchBotAuthConfigRetries: 3 }],
+            [{ fetchBotAuthConfigRetryInterval: 1000 }],
+            [{ fetchBotAuthConfigRetries: 3, fetchBotAuthConfigRetryInterval: 1000 }]
+        ])("doesn't extend a wait the customer configured: %j", async (options) => {
+            const { activity, result } = await startApply(undefined, options);
 
             emitNotReady();
             await advance(3000);
@@ -169,6 +173,28 @@ describe("BotAuthActivitySubscriber", () => {
             expect(await result).toBe(activity);
             expect(configRequestCount()).toBe(3);
         });
+    });
+
+    // The host answers {show: false} at answerAtMs, after an earlier "not ready" reply with or without the provider flag.
+    it.each([
+        [1000, true, "hides"],
+        [1000, false, "hides"],
+        [4000, true, "hides"],
+        [4000, false, "falls back"],
+        [7000, true, "falls back"],
+        [7000, false, "falls back"]
+    ])("host answers at %i ms with functionIsSet %s: %s", async (answerAtMs, functionIsSet, outcome) => {
+        const { activity, result } = await startApply();
+
+        subscriptions
+            .filter(s => s.active)
+            .forEach(s => s.callback({ eventName: BroadcastEvent.BotAuthConfigResponse, payload: functionIsSet ? { response: undefined, functionIsSet: true } : { response: undefined } }));
+        await advance(answerAtMs);
+        emitResponse(false);
+        await advance(EXTENDED_BOT_AUTH_WAIT_MS);
+
+        expect(await result).toBe(outcome === "hides" ? undefined : activity);
+        expect(subscriptions.every(s => !s.active)).toBe(true);
     });
 
     it("keeps the original wait without the provider flag", async () => {
