@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - [A11Y] Announce the text of incoming Adaptive Cards that have no `speak` property. Screen readers previously announced only "A card". (AB#6685673)
 
 ### Security
+- Run widget PR code with read-only permissions; changelog feedback uses trusted API-only reporting without checking out PR code.
 - Build and pack both packages in read-only jobs without persisted checkout credentials. Separate checkout-free jobs publish tarballs with lifecycle scripts disabled.
 - Pin workflow actions to commit SHAs and add a seven-day Dependabot cooldown for GitHub Actions.
 - Pin the issue-to-ADO sync action to the `v2.5` commit SHA instead of the mutable `master` branch ref (upstream renamed it to `main`).
