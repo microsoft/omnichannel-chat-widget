@@ -30,7 +30,7 @@ All notable changes to this project will be documented in this file.
 - [A11Y] Announce the text of incoming Adaptive Cards that have no `speak` property. Screen readers previously announced only "A card". (AB#6685673)
 
 ### Security
-- Update transitive dependencies in the repository lockfiles and `resolutions` that Dependabot flags (consumers of the published package keep their own resolution; for example `botframework-webchat` still pins `katex` 0.16.21): `follow-redirects` 1.16.3, `source-map-js` 1.3.0 and `katex` 0.18.2 (runtime), and `fast-uri`, `proxy-addr`, `qs`, `shell-quote`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages (dev only). No source change.
+- Update transitive dependencies in the repository lockfiles and `resolutions` that Dependabot flags (consumers of the published package keep their own resolution; for example `botframework-webchat` still pins `katex` 0.16.21): `follow-redirects` 1.16.3, `source-map-js` 1.3.0 (chat-widget and chat-components) and `katex` 0.18.2 (runtime), and `fast-uri`, `proxy-addr`, `qs`, `shell-quote`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages (dev only). No source change.
 - Run widget PR code with read-only permissions; changelog feedback uses trusted API-only reporting without checking out PR code.
 - Build and pack both packages in read-only jobs without persisted checkout credentials. Separate checkout-free jobs publish tarballs with lifecycle scripts disabled.
 - Pin workflow actions to commit SHAs and add a seven-day Dependabot cooldown for GitHub Actions.
