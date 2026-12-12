@@ -16,6 +16,7 @@ import { expect, it } from "@jest/globals";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { registerBroadcastServiceForStorage } from "../../common/storage/default/defaultCacheManager";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
+import { registerTelemetryLoggers } from "./common/registerTelemetryLoggers";
 import { ConversationEndEntity, StorageType } from "../../common/Constants";
 import LiveChatWidget from "./LiveChatWidget";
 
@@ -160,6 +161,22 @@ describe("LiveChatWidget renewed chat state", () => {
         jest.clearAllMocks();
         Object.keys(owners).forEach(key => delete owners[key]);
         Object.keys(snapshots).forEach(key => delete snapshots[key]);
+    });
+
+    it("disposes only the telemetry registration owned by the unmounted widget", () => {
+        const firstDispose = jest.fn();
+        const secondDispose = jest.fn();
+        (registerTelemetryLoggers as jest.Mock)
+            .mockImplementationOnce(() => firstDispose)
+            .mockImplementationOnce(() => secondDispose);
+        const first = mount(createOwner("first"));
+        const second = mount(createOwner("second"));
+
+        first.unmount();
+        expect(firstDispose).toHaveBeenCalledTimes(1);
+        expect(secondDispose).not.toHaveBeenCalled();
+        second.unmount();
+        expect(secondDispose).toHaveBeenCalledTimes(1);
     });
 
     it("refreshes both reducer snapshots with the renewed token and preserves reconnect identity", async () => {
