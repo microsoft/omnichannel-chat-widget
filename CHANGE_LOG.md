@@ -16,6 +16,9 @@ All notable changes to this project will be documented in this file.
 - Add cross-repository local development guidance for GitHub Copilot (`.github/instructions/lcw-local-dev.instructions.md`).
 - Add a `docs-pr` workflow that reports the required `build` check for PRs that change none of `chat-widget/`, `chat-components/`, `.github/workflows/`, or `.nvmrc`, so documentation-only PRs no longer wait on a check that never runs.
 
+### Security
+- Update transitive dependencies in the repository lockfiles and `resolutions` that Dependabot flags (consumers of the published package keep their own resolution; for example `botframework-webchat` still pins `katex` 0.16.21): `follow-redirects` 1.16.3, `source-map-js` 1.3.0 and `katex` 0.18.2 (runtime), and `fast-uri`, `proxy-addr`, `qs`, `shell-quote`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages (dev only). No source change.
+
 ### Fixed
 - [Bug] Closing an active persistent chat in v2 now minimizes the widget without ending the conversation (previously Close ended it when no post-chat survey was configured) or tearing down the adapter. Ordinary embedded hosts receive the minimize signal (`lcw:onMinimize`) rather than terminal-close signals (`lcw:onClose`/`lcw:closeChat`), and other tabs stay open. Hosts with `hideStartChatButton` also receive `CloseChat` (in the LCW v2 script, this raises `lcw:closeChat`) in addition to `lcw:onMinimize`, so they can close a popout window; the conversation stays open. Close-button telemetry retains the Close action with `PersistentCloseMinimized: true` and `ConversationEnded: false` on completion, without a conversation-end stage; only the minimize control logs a Minimize action. Use current lifecycle state, ignore v3-only customer-End settings, discard stale live-chat confirmations, and preserve existing terminal cleanup and programmatic End behavior. (Related: AB#6841396)
 - [Bug 6667146] Emit recovery-eligibility decision fields as explicit scalar Aria properties while retaining the legacy `CustomProperties` payload, so production queries can distinguish cached `Loading`, missing-context, reconnect, and active-context decisions.
@@ -769,6 +772,7 @@ All notable changes to this project will be documented in this file.
 - Main prereleases use `next`. Stable tags retain `latest`.
 
 ### Security
+- Update dev-only transitive dependencies in the repository lockfile that Dependabot flags: `fast-uri`, `proxy-addr`, `qs`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages. No source change.
 - Build and pack in a read-only job without persisted checkout credentials. A separate checkout-free job publishes the tarball with lifecycle scripts disabled.
 - Pin `postcss` to `8.5.19` (CVE-2026-69153) and resolve nested `nanoid@3.3.18` (CVE-2026-67213 / CVE-2026-67214).
 - `decodeComponentString` now rebuilds only plain HTML elements and fragments, and drops custom elements, `is` props, `svg` and `math` namespace roots, script, style, template, noscript and form tags, `dangerouslySetInnerHTML`, `innerHTML` / `outerHTML` props, `on*` props, and `javascript:` / `vbscript:` URLs from encoded component strings (CWE-502).

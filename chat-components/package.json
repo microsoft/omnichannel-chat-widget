@@ -107,6 +107,12 @@
     "**/@types/minimatch": "3.0.5",
     "**/glob-parent": "5.1.2",
     "**/join-images": "1.1.5",
-    "**/nanoid": "3.3.18"
+    "**/nanoid": "3.3.18",
+    "**/fast-uri": "^3.1.9",
+    "**/proxy-addr": "^2.0.8",
+    "**/qs": "^6.16.1",
+    "**/@opentelemetry/instrumentation-http": "0.222.0",
+    "**/@opentelemetry/instrumentation-mysql": "0.67.0",
+    "**/@opentelemetry/instrumentation-pg": "0.73.0"
   }
 }
