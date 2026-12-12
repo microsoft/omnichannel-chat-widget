@@ -30,6 +30,7 @@ All notable changes to this project will be documented in this file.
 - [A11Y] Announce the text of incoming Adaptive Cards that have no `speak` property. Screen readers previously announced only "A card". (AB#6685673)
 
 ### Security
+- Run widget PR code with read-only permissions; changelog feedback uses trusted API-only reporting without checking out PR code.
 - Build and pack both packages in read-only jobs without persisted checkout credentials. Separate checkout-free jobs publish tarballs with lifecycle scripts disabled.
 - Pin workflow actions to commit SHAs and add a seven-day Dependabot cooldown for GitHub Actions.
 - Pin the issue-to-ADO sync action to the `v2.5` commit SHA instead of the mutable `master` branch ref (upstream renamed it to `main`).
@@ -771,6 +772,7 @@ All notable changes to this project will be documented in this file.
 ### Security
 - Build and pack in a read-only job without persisted checkout credentials. A separate checkout-free job publishes the tarball with lifecycle scripts disabled.
 - Pin `postcss` to `8.5.19` (CVE-2026-69153) and resolve nested `nanoid@3.3.18` (CVE-2026-67213 / CVE-2026-67214).
+- `decodeComponentString` now rebuilds only plain HTML elements and fragments, and drops custom elements, `is` props, `svg` and `math` namespace roots, script, style, template, noscript and form tags, `dangerouslySetInnerHTML`, `innerHTML` / `outerHTML` props, `on*` props, and `javascript:` / `vbscript:` URLs from encoded component strings (CWE-502).
 
 ## [1.2.0] - 2026-08-18
 

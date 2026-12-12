@@ -83,6 +83,8 @@ The top-level interface for customizing `LiveChatWidget`. For more details for e
 
 Custom React components can be passed as input to override the default sub-components. Alternatively, you can stringify the React component before passing it in. The `chat-components` library provides one util function that can be used: [`encodeComponentString`](https://github.com/microsoft/omnichannel-chat-widget/blob/main/chat-components/src/common/encodeComponentString.ts).
 
+A stringified component can contain only HTML elements and fragments with serializable props. When the string is decoded, script-capable tags (such as `script` and `iframe`), `dangerouslySetInnerHTML`, DOM property props such as `innerHTML` and `outerHTML`, `on*` props, and `javascript:` / `vbscript:` URLs are removed. To use event handlers or custom React components, pass the React element directly.
+
 | Property | Type | Required | Description | Default |
 | - | - | - | - | - |
 | chatButton     | ReactNode|string     | No | Used for overriding default chat button | -
