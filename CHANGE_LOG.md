@@ -16,9 +16,6 @@ All notable changes to this project will be documented in this file.
 - Add cross-repository local development guidance for GitHub Copilot (`.github/instructions/lcw-local-dev.instructions.md`).
 - Add a `docs-pr` workflow that reports the required `build` check for PRs that change none of `chat-widget/`, `chat-components/`, `.github/workflows/`, or `.nvmrc`, so documentation-only PRs no longer wait on a check that never runs.
 
-### Security
-- Update transitive dependencies in the repository lockfiles and `resolutions` that Dependabot flags (consumers of the published package keep their own resolution; for example `botframework-webchat` still pins `katex` 0.16.21): `follow-redirects` 1.16.3, `source-map-js` 1.3.0 and `katex` 0.18.2 (runtime), and `fast-uri`, `proxy-addr`, `qs`, `shell-quote`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages (dev only). No source change.
-
 ### Fixed
 - [Bug] Closing an active persistent chat in v2 now minimizes the widget without ending the conversation (previously Close ended it when no post-chat survey was configured) or tearing down the adapter. Ordinary embedded hosts receive the minimize signal (`lcw:onMinimize`) rather than terminal-close signals (`lcw:onClose`/`lcw:closeChat`), and other tabs stay open. Hosts with `hideStartChatButton` also receive `CloseChat` (in the LCW v2 script, this raises `lcw:closeChat`) in addition to `lcw:onMinimize`, so they can close a popout window; the conversation stays open. Close-button telemetry retains the Close action with `PersistentCloseMinimized: true` and `ConversationEnded: false` on completion, without a conversation-end stage; only the minimize control logs a Minimize action. Use current lifecycle state, ignore v3-only customer-End settings, discard stale live-chat confirmations, and preserve existing terminal cleanup and programmatic End behavior. (Related: AB#6841396)
 - [Bug 6667146] Emit recovery-eligibility decision fields as explicit scalar Aria properties while retaining the legacy `CustomProperties` payload, so production queries can distinguish cached `Loading`, missing-context, reconnect, and active-context decisions.
@@ -32,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - [A11Y] Announce the text of incoming Adaptive Cards that have no `speak` property. Screen readers previously announced only "A card". (AB#6685673)
 
 ### Security
+- Update transitive dependencies in the repository lockfiles and `resolutions` that Dependabot flags (consumers of the published package keep their own resolution; for example `botframework-webchat` still pins `katex` 0.16.21): `follow-redirects` 1.16.3, `source-map-js` 1.3.0 and `katex` 0.18.2 (runtime), and `fast-uri`, `proxy-addr`, `qs`, `shell-quote`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages (dev only). No source change.
 - Run widget PR code with read-only permissions; changelog feedback uses trusted API-only reporting without checking out PR code.
 - Build and pack both packages in read-only jobs without persisted checkout credentials. Separate checkout-free jobs publish tarballs with lifecycle scripts disabled.
 - Pin workflow actions to commit SHAs and add a seven-day Dependabot cooldown for GitHub Actions.
