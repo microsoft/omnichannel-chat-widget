@@ -54,7 +54,7 @@ This package requires Node.js `>=22.12.0` for consumer builds. Node 20 is not su
 For a production application, pin the exact stable versions:
 
 ```bash
-npm install --save-exact @microsoft/omnichannel-chat-widget@2.0.2 @microsoft/omnichannel-chat-components@1.2.1 @microsoft/omnichannel-chat-sdk@2.0.1
+npm install --save-exact @microsoft/omnichannel-chat-widget@2.0.2 @microsoft/omnichannel-chat-components@1.2.1 @microsoft/omnichannel-chat-sdk@2.0.2-main.355218f
 ```
 
 `2.0.2` release date is 2026-12-16. Official support ends on 2027-12-16. See the [root support table](https://github.com/microsoft/omnichannel-chat-widget#chat-widget).
