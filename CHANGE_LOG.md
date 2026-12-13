@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-16
+
 ### Added
 - [Docs] Document `webChatContainerProps.botAuthConfig.fallbackShowSignInCard` in the README and the `IBotAuthConfig` table: what the widget does with a bot sign-in card when the host's `setBotAuthTokenProvider` callback doesn't answer in time, and how to troubleshoot an unexpected sign-in card. (AB#6761551)
 
@@ -765,6 +767,8 @@ All notable changes to this project will be documented in this file.
 # Chat-Components
 
 ## [Unreleased]
+
+## [1.2.1] - 2026-12-16
 
 ### Changed
 - Main prereleases use `next`. Stable tags retain `latest`.
