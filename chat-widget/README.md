@@ -51,7 +51,7 @@ yarn add @microsoft/omnichannel-chat-components
 
 This package requires Node.js `>=22.12.0` for consumer builds. Node 20 is not supported.
 
-For a production application, pin the exact stable versions:
+For a production application, pin these exact versions. The widget and components versions are stable. Chat Widget 2.0.2 depends on the prerelease SDK build `2.0.2-main.355218f`, so pin that SDK version until a stable SDK release replaces it.
 
 ```bash
 npm install --save-exact @microsoft/omnichannel-chat-widget@2.0.2 @microsoft/omnichannel-chat-components@1.2.1 @microsoft/omnichannel-chat-sdk@2.0.2-main.355218f
