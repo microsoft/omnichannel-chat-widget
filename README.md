@@ -8,7 +8,7 @@
 
 > NEW! Check out our new [Developer Guide](https://github.com/microsoft/omnichannel-chat-widget/blob/main/docs/customizations/getstarted.md), which has detailed explanations of all component interfaces accompanied with sample code.
 
-> NEW! Version 2.0.0 requires Node.js `>=22.12.0` and uses `@microsoft/omnichannel-chat-components@1.2.0`. Pin exact stable versions in production.
+> NEW! Version 2.0.0 requires Node.js `>=22.12.0` and uses `@microsoft/omnichannel-chat-components@1.2.x`. Pin exact stable versions in production.
 
 ## Table of Contents
 
@@ -48,6 +48,7 @@ _**Known issue:**_ Chat SDK versions earlier than `1.11.6` can start duplicate c
 
 | Version | Docs | Release Date | End of Support |
 | -- | -- | -- | -- |
+| 2.0.2 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/w-v2.0.2) | 2026-12-16 | 2027-12-16 |
 | 2.0.1 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/w-v2.0.1) | 2026-10-05 | 2027-10-05 |
 | 2.0.0 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/w-v2.0.0) | 2026-08-18 | 2027-08-18 |
 | 1.8.7 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/w-v1.8.7) | 2026-01-26 | 2027-01-26 |
