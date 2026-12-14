@@ -771,7 +771,7 @@ All notable changes to this project will be documented in this file.
 - Main prereleases use `next`. Stable tags retain `latest`.
 
 ### Security
-- Update dev-only transitive dependencies in the repository lockfile that Dependabot flags: `fast-uri`, `proxy-addr`, `qs`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages. No source change.
+- Update dev-only transitive dependencies in the repository lockfile that Dependabot flags: `fast-uri`, `source-map-js` 1.3.0 (reached only through the `postcss` devDependency, not shipped at runtime), `proxy-addr`, `qs`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages. No source change.
 - Build and pack in a read-only job without persisted checkout credentials. A separate checkout-free job publishes the tarball with lifecycle scripts disabled.
 - Pin `postcss` to `8.5.19` (CVE-2026-69153) and resolve nested `nanoid@3.3.18` (CVE-2026-67213 / CVE-2026-67214).
 - `decodeComponentString` now rebuilds only plain HTML elements and fragments, and drops custom elements, `is` props, `svg` and `math` namespace roots, script, style, template, noscript and form tags, `dangerouslySetInnerHTML`, `innerHTML` / `outerHTML` props, `on*` props, and `javascript:` / `vbscript:` URLs from encoded component strings (CWE-502).
