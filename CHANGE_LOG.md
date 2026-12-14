@@ -766,6 +766,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-16
+
 ### Changed
 - Main prereleases use `next`. Stable tags retain `latest`.
 
