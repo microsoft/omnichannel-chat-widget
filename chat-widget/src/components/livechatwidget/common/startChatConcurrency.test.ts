@@ -497,6 +497,33 @@ describe("startChat - concurrent start chat protection", () => {
             expect(mockFacadeChatSDK.startChat).toHaveBeenCalledTimes(1);
         });
 
+        it("blocks competing starts throughout the hidden launcher's expired-chat fallback", async () => {
+            const lookupStarted = createDeferred();
+            const finishLookup = createDeferred();
+            const hiddenState = { ...closedState, appStates: { ...closedState.appStates, hideStartChatButton: true } };
+            const liveChatContext = { requestId: "expired", chatToken: { chatId: "old-chat" } };
+            mockFacadeChatSDK.startChat.mockRejectedValueOnce(new Error("InvalidConversation"));
+            mockHandleStartChatError.mockReturnValueOnce(ConversationState.Closed);
+            mockFacadeChatSDK.getPreChatSurvey.mockImplementationOnce(async () => {
+                lookupStarted.resolve();
+                await finishLookup.promise;
+                return "";
+            });
+
+            const restore = initStartChat(mockFacadeChatSDK, mockDispatch, mockSetAdapter, hiddenState, mockProps, { liveChatContext });
+            await lookupStarted.promise;
+            await prepareStartChat(mockProps, mockFacadeChatSDK, hiddenState, mockDispatch, mockSetAdapter);
+            const competingStart = await initStartChat(mockFacadeChatSDK, mockDispatch, mockSetAdapter, hiddenState, mockProps);
+            finishLookup.resolve();
+
+            await expect(restore).resolves.toBe(true);
+            expect(mockFacadeChatSDK.getPreChatSurvey).toHaveBeenCalledTimes(1);
+            expect(competingStart).toBe(false);
+            expect(mockFacadeChatSDK.startChat).toHaveBeenCalledTimes(2);
+            expect(mockFacadeChatSDK.startChat).toHaveBeenLastCalledWith(expect.not.objectContaining({ liveChatContext }));
+            expect(countRejections()).toBe(2);
+        });
+
         it("should still let prepareStartChat run its own nested initStartChat", async () => {
             await prepareStartChat(mockProps, mockFacadeChatSDK, closedState, mockDispatch, mockSetAdapter);
 

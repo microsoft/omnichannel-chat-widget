@@ -147,7 +147,13 @@ const prepareStartChatInternal = async (props: ILiveChatWidgetProps, facadeChatS
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const setPreChatAndInitiateChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, isProactiveChat?: boolean | false, proactiveChatEnablePrechatState?: boolean | false, state?: ILiveChatWidgetContext, props?: ILiveChatWidgetProps) => {
+    const params = await prepareNewChat(facadeChatSDK, dispatch, isProactiveChat, proactiveChatEnablePrechatState, state, props);
+    if (params) {
+        return initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, params);
+    }
+};
 
+const prepareNewChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, isProactiveChat?: boolean, proactiveChatEnablePrechatState?: boolean, state?: ILiveChatWidgetContext, props?: ILiveChatWidgetProps): Promise<StartChatOptionalParams | undefined> => {
     // Reset before loading prechat to avoid starting chat with previous requestId
     if (state?.appStates.conversationState === ConversationState.Closed) {
         // Preventive reset to avoid starting chat with previous requestId which could potentially cause problems
@@ -212,9 +218,7 @@ const setPreChatAndInitiateChat = async (facadeChatSDK: FacadeChatSDK, dispatch:
         });
     }
 
-    const optionalParams: StartChatOptionalParams = { isProactiveChat };
-    
-    return initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams);
+    return { isProactiveChat };
 };
 
 /**
@@ -227,13 +231,20 @@ const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<IL
         initStartChatGuards,
         facadeChatSDK,
         "Concurrent initStartChat call ignored, a start chat operation is already in progress for this widget instance.",
-        () => initStartChatInternal(facadeChatSDK, dispatch, setAdapter, state, props, params, persistedState),
+        async () => {
+            const outcome = await initStartChatInternal(facadeChatSDK, dispatch, setAdapter, state, props, params, persistedState);
+            if (outcome !== ConversationState.Closed || !params?.liveChatContext || !state?.appStates.hideStartChatButton) {
+                return outcome;
+            }
+
+            // Keep the same guard through the survey lookup and fresh start. A hidden launcher
+            // has no button to restart the expired chat, and a broadcast can arrive while Closed.
+            const freshParams = await prepareNewChat(facadeChatSDK, dispatch, false, false, state, props);
+            if (freshParams) {
+                return initStartChatInternal(facadeChatSDK, dispatch, setAdapter, state, props, freshParams);
+            }
+        },
         props);
-    // A hidden launcher has no button to restart an expired chat. Start over only after the SDK
-    // confirms the saved chat ended and the restore lock has been released.
-    if (result === ConversationState.Closed && params?.liveChatContext && state?.appStates.hideStartChatButton) {
-        return await setPreChatAndInitiateChat(facadeChatSDK, dispatch, setAdapter, false, false, state, props) === true;
-    }
     return result === ConversationState.Active;
 };
 
