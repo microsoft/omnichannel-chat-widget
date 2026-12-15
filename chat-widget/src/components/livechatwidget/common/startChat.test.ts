@@ -709,11 +709,11 @@ describe("checkIfConversationStillValid - restore pre-check", () => {
         expect(clearsContext(dispatch)).toBe(false);
     });
 
-    it("keeps the existing result for an empty lookup when there is no saved chat context", async () => {
+    it.each([undefined, {}])("keeps the existing result for an empty lookup without a saved chat context (%p)", async context => {
         mockGetConversationDetailsCall.mockResolvedValue({} as any);
         const dispatch = jest.fn();
 
-        const isValid = await checkIfConversationStillValid(buildFacade(), dispatch, buildState(undefined));
+        const isValid = await checkIfConversationStillValid(buildFacade(), dispatch, buildState(context));
 
         expect(isValid).toBe(false);
     });

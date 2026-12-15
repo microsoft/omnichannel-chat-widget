@@ -214,7 +214,7 @@ const setPreChatAndInitiateChat = async (facadeChatSDK: FacadeChatSDK, dispatch:
 
     const optionalParams: StartChatOptionalParams = { isProactiveChat };
     
-    await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams);
+    return initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams);
 };
 
 /**
@@ -222,18 +222,23 @@ const setPreChatAndInitiateChat = async (facadeChatSDK: FacadeChatSDK, dispatch:
  * It resolves before React renders Active, so callers must use this value rather than reading the conversation state.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: any): Promise<boolean> => {
-    const chatStarted = await runExclusively(
+const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: ILiveChatWidgetContext): Promise<boolean> => {
+    const result = await runExclusively(
         initStartChatGuards,
         facadeChatSDK,
         "Concurrent initStartChat call ignored, a start chat operation is already in progress for this widget instance.",
         () => initStartChatInternal(facadeChatSDK, dispatch, setAdapter, state, props, params, persistedState),
         props);
-    return chatStarted === true;
+    // A hidden launcher has no button to restart an expired chat. Start over only after the SDK
+    // confirms the saved chat ended and the restore lock has been released.
+    if (result === ConversationState.Closed && params?.liveChatContext && state?.appStates.hideStartChatButton) {
+        return await setPreChatAndInitiateChat(facadeChatSDK, dispatch, setAdapter, false, false, state, props) === true;
+    }
+    return result === ConversationState.Active;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: any): Promise<boolean> => {
+const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: ILiveChatWidgetContext): Promise<ConversationState | undefined> => {
     let isStartChatSuccessful = false;
     const persistentChatEnabled = isPersistentChatEnabled(state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode);
 
@@ -243,6 +248,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     }
 
     try {
+        if (state?.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure) {
+            dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+        }
         // Clear disconnect state on start chat
         state?.appStates?.chatDisconnectEventReceived && dispatch({ type: LiveChatWidgetActionType.SET_CHAT_DISCONNECT_EVENT_RECEIVED, payload: false });
 
@@ -329,11 +337,17 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         }
 
         if (persistedState) {
-            dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: persistedState });
+            // A successful restore must not replay the error pane from a previous attempt.
+            const restoredState = persistedState.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure ? {
+                ...persistedState,
+                appStates: { ...persistedState.appStates, conversationState: ConversationState.Active, startChatFailed: false },
+                domainStates: { ...persistedState.domainStates, startChatFailureType: StartChatFailureType.Generic }
+            } : persistedState;
+            dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: restoredState });
             logWidgetLoadComplete(WidgetLoadTelemetryMessage.PersistedStateRetrievedMessage);
             // Set post chat context in state, load in background to do not block the load
             setPostChatContextAndLoadSurvey(facadeChatSDK, dispatch, true);
-            return true;
+            return ConversationState.Active;
         }
 
         // Persistent Chat relies on the `reconnectId` retrieved from reconnectablechats API to reconnect upon start chat and not `liveChatContext`
@@ -350,10 +364,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         // Updating chat session detail for telemetry, in background: getConversationDetails retries until the
         // live work item exists (several seconds), and awaiting it would hold the start chat locks and drop the next start chat
         updateTelemetryData(facadeChatSDK, dispatch);
-        return true;
+        return ConversationState.Active;
     } catch (ex) {
-        handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful);
-        return false;
+        return handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful, persistedState?.domainStates?.liveChatContext);
     }
 };
 
@@ -382,13 +395,7 @@ const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatS
     if (persistedState && isCachedChatRestorable(persistedState)) {
         dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
         const optionalParams = { liveChatContext: persistedState?.domainStates?.liveChatContext };
-        // initStartChat replays this state only after a successful restore, so it must not bring back the earlier failure
-        const restoredState: ILiveChatWidgetContext = persistedState.appStates?.conversationState === ConversationState.Active ? persistedState : {
-            ...persistedState,
-            appStates: { ...persistedState.appStates, conversationState: ConversationState.Active, startChatFailed: false },
-            domainStates: { ...persistedState.domainStates, startChatFailureType: StartChatFailureType.Generic }
-        };
-        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, restoredState);
+        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState);
         return true;
     }
     return false;
@@ -471,7 +478,7 @@ const checkIfConversationStillValid = async (facadeChatSDK: FacadeChatSDK, dispa
 
         // An empty or failed lookup does not prove that the saved conversation is invalid.
         // Keep the saved context and let SDK startChat decide (404 -> InvalidConversation, other failures -> ConversationDetailsRetrievalFailure).
-        if (!isNullOrUndefined(liveChatContext) && isNullOrUndefined(conversationDetails?.state)) {
+        if (!isUndefinedOrEmpty(liveChatContext) && isNullOrUndefined(conversationDetails?.state)) {
             TelemetryHelper.logActionEvent(LogLevel.WARN, {
                 Event: TelemetryEvent.GetConversationDetailsException,
                 Description: "Conversation details are unknown. Saved chat context kept for restore."
