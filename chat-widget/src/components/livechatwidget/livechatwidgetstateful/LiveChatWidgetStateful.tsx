@@ -80,7 +80,6 @@ import { createInternetConnectionChangeHandler } from "../common/createInternetC
 import { defaultAdaptiveCardStyles } from "../../webchatcontainerstateful/common/defaultStyles/defaultAdaptiveCardStyles";
 import { defaultScrollBarProps } from "../common/defaultProps/defaultScrollBarProps";
 import { defaultWebChatContainerStatefulProps } from "../../webchatcontainerstateful/common/defaultProps/defaultWebChatContainerStatefulProps";
-import { disposeTelemetryLoggers } from "../common/disposeTelemetryLoggers";
 import { executeReducer } from "../../../contexts/createReducer";
 import { getGeneralStylesForButton } from "../common/getGeneralStylesForButton";
 import { handleChatDisconnect } from "../common/chatDisconnectHelper";
@@ -598,10 +597,6 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
         // Check for TPC and log in telemetry if blocked
         isCookieAllowed();
-
-        return () => {
-            disposeTelemetryLoggers();
-        };
     }, []);
 
     useEffect(() => {

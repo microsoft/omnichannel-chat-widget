@@ -174,7 +174,7 @@ jobs:
         env:
           RELEASE_TARBALL: ${{ needs.build-chat-widget.outputs.tarball }}
           NPM_DIST_TAG: ${{ needs.build-chat-widget.outputs.dist-tag }}
-        run: npx npm@11.12.1 publish "release-assets/$RELEASE_TARBALL" --ignore-scripts --provenance --tag "$NPM_DIST_TAG" --access public
+        run: npx npm@11.12.1 publish "./release-assets/$RELEASE_TARBALL" --ignore-scripts --provenance --tag "$NPM_DIST_TAG" --access public
 
   create-chat-widget-github-release:
     if: ${{ needs.publish-chat-widget.outputs.published == 'true' && startsWith(github.ref, 'refs/tags/w-v') }}
@@ -342,7 +342,7 @@ jobs:
         env:
           RELEASE_TARBALL: ${{ needs.build-chat-components.outputs.tarball }}
           NPM_DIST_TAG: ${{ needs.build-chat-components.outputs.dist-tag }}
-        run: npx npm@11.12.1 publish "release-assets/$RELEASE_TARBALL" --ignore-scripts --provenance --tag "$NPM_DIST_TAG" --access public
+        run: npx npm@11.12.1 publish "./release-assets/$RELEASE_TARBALL" --ignore-scripts --provenance --tag "$NPM_DIST_TAG" --access public
 
   create-chat-components-github-release:
     if: ${{ needs.publish-chat-components.outputs.published == 'true' && startsWith(github.ref, 'refs/tags/c-v') }}

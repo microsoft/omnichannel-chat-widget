@@ -4,7 +4,7 @@ import { waitFor } from "@testing-library/react";
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { logRecoveryEligibilityTelemetry } from "../../../components/livechatwidget/common/recoveryEligibilityTelemetry";
-import { disposeLoggers, RegisterLoggers, TelemetryManager } from "../TelemetryManager";
+import { RegisterLoggers, TelemetryManager } from "../TelemetryManager";
 
 jest.mock("@microsoft/omnichannel-chat-sdk/lib/external/aria/webjs/AriaSDK", () => ({
     AWTLogManager: {
@@ -15,8 +15,16 @@ jest.mock("@microsoft/omnichannel-chat-sdk/lib/external/aria/webjs/AriaSDK", () 
 }));
 
 describe("RecoveryEligibilityEvaluated telemetry pipeline", () => {
+    let disposeLoggers: (() => void) | undefined;
+
     afterEach(() => {
-        disposeLoggers();
+        // The last registration releases after a channel round trip or its fallback timer.
+        // Fake timers run that fallback now, so cleanup does not depend on channel latency.
+        jest.useFakeTimers();
+        disposeLoggers?.();
+        disposeLoggers = undefined;
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
         BroadcastService.disposeChannel();
         jest.resetAllMocks();
     });
@@ -38,7 +46,7 @@ describe("RecoveryEligibilityEvaluated telemetry pipeline", () => {
             },
             lcwRuntimeId: "runtime-id"
         } as typeof TelemetryManager.InternalTelemetryData;
-        RegisterLoggers();
+        disposeLoggers = RegisterLoggers();
 
         logRecoveryEligibilityTelemetry({
             appStates: {

@@ -59,6 +59,7 @@ _**Known issue:**_ Chat SDK versions earlier than `1.11.6` can start duplicate c
 
 | Version | Docs | Release Date | End of Support |
 | -- | -- | -- | -- |
+| 1.2.1 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/c-v1.2.1) | 2026-12-16 | 2027-12-16 |
 | 1.2.0 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/c-v1.2.0) | 2026-08-18 | 2027-08-18 |
 | 1.1.19 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/c-v1.1.19) | 2026-01-23 | 2027-01-23 |
 | 1.1.18 | [Release Notes](https://github.com/microsoft/omnichannel-chat-widget/releases/tag/c-v1.1.18) | 2026-01-20 | 2027-01-20 |
