@@ -8,7 +8,7 @@
 
 > NEW! Check out our new [Developer Guide](https://github.com/microsoft/omnichannel-chat-widget/blob/main/docs/customizations/getstarted.md), which has detailed explanations of all component interfaces accompanied with sample code.
 
-> NEW! Version 2.0.0 requires Node.js `>=22.12.0` and uses `@microsoft/omnichannel-chat-components@1.2.x`. Pin exact stable versions in production.
+> NEW! Version 2.0.2 requires Node.js `>=22.12.0` and uses `@microsoft/omnichannel-chat-components@1.2.1`. Pin exact stable versions in production.
 
 ## Table of Contents
 
@@ -38,7 +38,7 @@ Read the [release procedure](docs/RELEASING.md) before you prepare or publish a 
 
 Starting with `c-v1.2.0` and `w-v2.0.0`, each official tag publishes one tarball to npm and a matching GitHub Release.
 
-Pushes to `main` publish prerelease versions with the npm tag `latest`. Production applications must pin an exact stable version.
+Pushes to `main` publish prerelease versions with the npm tag `next`. Stable releases use `latest`. Production applications must pin an exact stable version.
 
 Official versions receive support for 12 months after the release date.
 
