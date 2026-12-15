@@ -149,7 +149,7 @@ A typescript sample widget can be found [here](https://github.com/microsoft/omni
 
 A bot that uses single sign-on (SSO) can send a sign-in (OAuth) card. The host page decides whether the widget shows the card. It passes a callback to the Omnichannel SDK method [`setBotAuthTokenProvider`](https://learn.microsoft.com/dynamics365/customer-service/develop/reference/methods/setbotauthtokenprovider), and the callback calls `callback({show: false})` for a customer who is already signed in.
 
-When a sign-in card arrives, the widget asks the host for this result. It tries `fetchBotAuthConfigRetries` times (default `3`), `fetchBotAuthConfigRetryInterval` milliseconds apart (default `1000`), and waits one interval after each attempt, including the last. The total wait is `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval`, about 3 seconds by default. If you set neither value and the host reports a registered `setBotAuthTokenProvider` callback (`functionIsSet: true`), the widget waits up to 6 seconds instead. If the host doesn't answer in that time, `fallbackShowSignInCard` decides what happens:
+When a sign-in card arrives, the widget asks the host for this result. It tries `fetchBotAuthConfigRetries` times (default `3`), `fetchBotAuthConfigRetryInterval` milliseconds apart (default `1000`), and waits up to one interval after each attempt, including the last. The first `show` value (`true` or `false`) it receives ends the wait at once. The total wait is at most `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval`, about 3 seconds by default. If you set neither value and the host reports a registered `setBotAuthTokenProvider` callback (`functionIsSet: true`), the widget waits up to 6 seconds instead. An exchange that takes longer still ends in the fallback. If the host doesn't answer in that time, `fallbackShowSignInCard` decides what happens:
 
 | `fallbackShowSignInCard` | Card when the host doesn't answer in time | Telemetry |
 | --- | --- | --- |
@@ -188,13 +188,19 @@ What the customer sees:
 | The host doesn't answer in time (slow request, error, or no `callback(...)` call) | Depends on `fallbackShowSignInCard` (see the previous table) |
 | The widget can't extract a sign-in ID from the card, or can't get a token exchange URL (from the card or from the Bot Framework token service) | Shown. The widget doesn't ask the host. |
 
+When the widget learns the result depends on the host:
+
+- A host that echoes the card's `requestId` in its `BotAuthConfigResponse` (newer live chat widget 2.0 scripts) sends the result when your callback provides it, so the widget acts on it at once, up to the end of the wait.
+- An older host answers only the widget's requests, with the result it has stored at that moment. A result that arrives after the last request (about 2 seconds after the card by default) isn't picked up, and `fallbackShowSignInCard` decides at the end of the wait.
+- Without a registered callback, the widget waits the full 3 seconds by default before it shows the card. That's about 1 second longer than before, because the earlier wait of about 2 seconds was a bug.
+
 `fallbackShowSignInCard` changes only what happens when the host doesn't answer in time. It isn't a substitute for a working `setBotAuthTokenProvider` callback. If you set it to `false` and the callback fails for a customer who isn't signed in, that customer doesn't see the card and can't sign in.
 
 **Troubleshooting: a signed-in customer sometimes sees the sign-in card.** The `setBotAuthTokenProvider` callback probably didn't answer in time. Look for `SetBotAuthProviderNotFound` in the widget telemetry. To fix it:
 
 1. Call `callback(...)` on every code path of the function, including error paths. If the function throws, the widget gets no answer, waits until the wait ends, and then `fallbackShowSignInCard` decides.
 1. Call `callback(...)` before the function returns, and return promptly. With the live chat widget 2.0 script, the widget gets the `callback(...)` value only when the function finishes: slow work after `callback(...)` delays the answer, and a `callback(...)` call made after the function returns (for example, from a promise that resolves later) is ignored, so the widget gets no answer. For a sign-in card that your page already completed, call `callback({show: false})` and return at once. Otherwise, complete the token exchange, call `callback(...)` with its result, and then return.
-1. If the function is correct but can't finish in the total wait (about 3 seconds by default, or up to 6 seconds when the host reports a registered callback), increase `fetchBotAuthConfigRetries` or `fetchBotAuthConfigRetryInterval`. Setting either value turns off the 6-second extension, so the wait is exactly `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval`.
+1. If the function is correct but can't finish in the total wait (about 3 seconds by default, or up to 6 seconds when the host reports a registered callback), increase `fetchBotAuthConfigRetries` or `fetchBotAuthConfigRetryInterval`. Setting either value turns off the 6-second extension, so the wait is at most `fetchBotAuthConfigRetries` × `fetchBotAuthConfigRetryInterval`.
 1. If your function passes a token to the bot for every customer before the chat needs it (bot SSO works), set `fallbackShowSignInCard: false`. Signing the customer in to your page, or using authenticated chat, doesn't by itself sign the customer in to the bot.
 
 For the host-side callback, see [Pass authentication token to bot during single sign-on in live chat](https://learn.microsoft.com/dynamics365/customer-service/develop/pass-auth-token-sso-live-chat).
