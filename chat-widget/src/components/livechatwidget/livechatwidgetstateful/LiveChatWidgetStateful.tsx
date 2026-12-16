@@ -769,12 +769,12 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
         widgetStateEventId = getWidgetCacheIdfromProps(props);
 
-        // Keep the saved Active snapshot until this restore finishes. A reload cannot resume Loading.
+        // Reconnect can refresh the ID during restore. Clearing a saved ID still signals cleanup.
         const saved = restoringChat.current;
         if (saved && state.appStates.conversationState === ConversationState.Loading &&
             state.domainStates.liveChatContext === saved.domainStates.liveChatContext &&
-            state.appStates.reconnectId === saved.appStates.reconnectId && !state.appStates.startChatFailed &&
-            state.appStates.conversationEndedBy === ConversationEndEntity.NotSet) {
+            (!saved.appStates.reconnectId || state.appStates.reconnectId) &&
+            !state.appStates.startChatFailed && state.appStates.conversationEndedBy === ConversationEndEntity.NotSet) {
             return;
         }
 
