@@ -1,9 +1,9 @@
-import { ChatSDKError, ChatSDKErrorName } from "@microsoft/omnichannel-chat-sdk";
+import { ChatSDKError, ChatSDKErrorName, OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
 import { WidgetLoadCustomErrorString, WidgetLoadTelemetryMessage } from "../../../common/Constants";
 
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ConversationState } from "../../../contexts/common/ConversationState";
-import type { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
+import { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
 import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
@@ -25,19 +25,52 @@ describe("saved chat restore errors", () => {
         spyOn(TelemetryHelper, "logLoadingEventToAllTelemetry").and.callFake(() => false);
     });
 
-    it("keeps the context from another tab when the SDK lookup fails", async () => {
+    const restoreWithLookupFailure = async (status: number) => {
+        const chatSDK = new OmnichannelChatSDK(
+            { orgId: "org", orgUrl: "https://org.example", widgetId: "widget" },
+            { telemetry: { disable: true } }
+        );
+        const getLWIDetails = jest.fn().mockRejectedValue({ response: { status } });
+        chatSDK.OCClient = { getLWIDetails };
+        chatSDK.isInitialized = true;
+        const facade = new FacadeChatSDK({
+            chatSDK,
+            chatConfig: {
+                ChatWidgetLanguage: undefined,
+                DataMaskingInfo: undefined,
+                LiveChatConfigAuthSettings: undefined,
+                LiveChatVersion: 2,
+                LiveWSAndLiveChatEngJoin: undefined,
+                allowedFileExtensions: "",
+                maxUploadFileSize: ""
+            },
+            isAuthenticated: false,
+            isSDKMocked: false
+        }, false);
         const dispatch = jest.fn();
-        const facade = {
-            getChatSDK: () => ({}),
-            startChat: jest.fn().mockRejectedValue(new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503))
-        } as FacadeChatSDK;
         const local = { ...saved, domainStates: { ...saved.domainStates, liveChatContext: undefined } };
 
         await initStartChat(facade, dispatch, jest.fn(), local, {}, { liveChatContext }, saved);
 
+        expect(getLWIDetails).toHaveBeenCalledWith(liveChatContext.requestId, expect.anything());
+        return dispatch;
+    };
+
+    it("keeps the context from another tab when the SDK lookup returns 503", async () => {
+        const dispatch = await restoreWithLookupFailure(503);
+
         expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: liveChatContext });
+        expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
         expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
         expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LiveChatWidgetActionType.SET_WIDGET_STATE }));
+    });
+
+    it("clears the saved context when the SDK lookup returns 404", async () => {
+        const dispatch = await restoreWithLookupFailure(404);
+
+        expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
+        expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
+        expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
     });
 
     it.each([ChatSDKErrorName.InvalidConversation, ChatSDKErrorName.ClosedConversation])(
