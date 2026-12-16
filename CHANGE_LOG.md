@@ -6,10 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-16
+
 ### Added
 - [Docs] Document `webChatContainerProps.botAuthConfig.fallbackShowSignInCard` in the README and the `IBotAuthConfig` table: what the widget does with a bot sign-in card when the host's `setBotAuthTokenProvider` callback doesn't answer in time, and how to troubleshoot an unexpected sign-in card. (AB#6761551)
 
 ### Changed
+- Pin `@microsoft/omnichannel-chat-components` to `1.2.1` to include the `decodeComponentString` fix.
 - Main prereleases use `next` for both packages. Stable tags retain `latest`, and Chat Widget hotfix branches retain `hotfix`.
 - Updated `@microsoft/omnichannel-chat-sdk` to the published `2.0.2-main.355218f` in the widget and automation tests. When SDK token recovery is enabled, rejected ACS polling and realtime notification requests share bounded credential renewal and replay. The widget consumes renewal notifications to keep the same active chat's token and existing saved context current for reload. This also retains the ended chat's session key for transcript and email calls after `endChat`, restores the session key for authenticated persistent chat after reload, and handles a failed voice/video call-ended request. (AB#6773561, AB#6807827)
 - Remove the unused direct `sanitize-html` dependency, previously pinned at `2.17.7` (GHSA-x3q4-9hxx-gx8m, GHSA-374f-7chj-9948, GHSA-cv27-6wvh-8x7j). No widget code imports it, and `botframework-webchat` uses its own pinned `sanitize-html@2.14.0`. Apps that import `sanitize-html` must declare it themselves instead of relying on this package to install it.
