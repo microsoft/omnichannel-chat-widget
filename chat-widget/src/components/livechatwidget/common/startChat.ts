@@ -10,6 +10,7 @@ import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { Dispatch } from "react";
 import { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
+import type IChatToken from "@microsoft/omnichannel-chat-sdk/lib/external/IC3Adapter/IChatToken";
 import { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
 import { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
@@ -285,6 +286,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             });
         }
 
+        let chatToken: IChatToken;
         try {
             // Set custom context params. Returned (not stored module-side) so that concurrent
             // widget instances cannot overwrite each other's custom context.
@@ -317,7 +319,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             await facadeChatSDK.startChat(startChatOptionalParams);
             logStartChatComplete();
             isStartChatSuccessful = true;
-            await createAdapterAndSubscribe(facadeChatSDK, dispatch, setAdapter, startTime, props);
+            chatToken = await createAdapterAndSubscribe(facadeChatSDK, dispatch, setAdapter, startTime, props);
 
         } catch (error) {
             checkContactIdError(error);
@@ -348,11 +350,11 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         }
 
         if (persistedState) {
-            // A successful restore must not replay the error pane from a previous attempt.
+            // A failed restore in another tab can save the context without a top-level chat token.
             const restoredState = persistedState.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure ? {
                 ...persistedState,
                 appStates: { ...persistedState.appStates, conversationState: ConversationState.Active, startChatFailed: false },
-                domainStates: { ...persistedState.domainStates, startChatFailureType: StartChatFailureType.Generic }
+                domainStates: { ...persistedState.domainStates, chatToken, startChatFailureType: StartChatFailureType.Generic }
             } : persistedState;
             dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: restoredState });
             logWidgetLoadComplete(WidgetLoadTelemetryMessage.PersistedStateRetrievedMessage);
@@ -392,6 +394,7 @@ const createAdapterAndSubscribe = async (facadeChatSDK: FacadeChatSDK, dispatch:
     if (chatToken?.chatId && chatToken?.visitorId) {
         newAdapter?.activity$?.subscribe(createOnNewAdapterActivityHandler(chatToken.chatId, chatToken.visitorId, startTime));
     }
+    return chatToken;
 };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatSDK: FacadeChatSDK, state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any) => {
