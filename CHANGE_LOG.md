@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Chat Widget prereleases on npm `next` now use `2.0.3` as the base so they sort above stable `2.0.2`.
+
 ## [2.0.2] - 2026-12-16
 
 ### Added
