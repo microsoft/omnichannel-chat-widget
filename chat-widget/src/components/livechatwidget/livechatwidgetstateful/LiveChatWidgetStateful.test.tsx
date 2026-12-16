@@ -95,7 +95,7 @@ it("keeps customer and agent edits silent and counts the next incoming message o
     expect(broadcast).toHaveBeenCalledWith({ eventName: BroadcastEvent.NewMessageNotification });
 });
 
-it.each([true, false])("lets the customer close a failed restore and reopen with hideErrorUIPane (outside hours: %s)", async outsideHours => {
+it.each([true, false])("lets the customer close after repeated failures and reopen with hideErrorUIPane (outside hours: %s)", async outsideHours => {
     const base = widgetProps(`restore-${outsideHours}`);
     const props = {
         ...base,
@@ -111,6 +111,7 @@ it.each([true, false])("lets the customer close a failed restore and reopen with
         getChatSDK: () => props.chatSDK,
         getConversationDetails: jest.fn().mockResolvedValue({}),
         startChat: jest.fn().mockRejectedValueOnce(new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503))
+            .mockRejectedValueOnce(new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503))
             .mockRejectedValue(new ChatSDKError(ChatSDKErrorName.ConversationInitializationFailure)),
         getPreChatSurvey: jest.fn().mockResolvedValue(""),
         onNewMessage: jest.fn(),
@@ -119,8 +120,8 @@ it.each([true, false])("lets the customer close a failed restore and reopen with
     };
     TelemetryManager.InternalTelemetryData = { lcwRuntimeId: "restore" };
     jest.spyOn(BroadcastService, "postMessage").mockImplementation(event => BroadcastService.getAnyMessage().next(event));
-    function Widget() {
-        const store = React.useReducer(createReducer(), initial);
+    function Widget({ state }: { state: typeof initial }) {
+        const store = React.useReducer(createReducer(), state);
         return (
             <ChatContextStore.Provider value={store}>
                 <FacadeChatSDKStore.Provider value={[facade, jest.fn()]}>
@@ -129,11 +130,16 @@ it.each([true, false])("lets the customer close a failed restore and reopen with
             </ChatContextStore.Provider>
         );
     }
-    render(<Widget />);
+    const { unmount } = render(<Widget state={initial} />);
     await screen.findByText("We are unable to load chat at this time.");
     const failed = getStateFromCache(cacheId);
     expect(failed.appStates.conversationState).toBe(ConversationState.Loading);
     expect(isCachedChatRestorable(failed)).toBe(true);
+    unmount();
+    render(<Widget state={failed} />);
+    await waitFor(() => expect(facade.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: initial.domainStates.liveChatContext })));
+    await waitFor(() => expect(isCachedChatRestorable(getStateFromCache(cacheId))).toBe(true));
+    await screen.findByText("We are unable to load chat at this time.");
     fireEvent.click(screen.getByRole("button", { name: /close/i }));
     fireEvent.click(await screen.findByRole("button", { name: "Confirm close" }));
     const launcher = await screen.findByText(outsideHours ? "We're Offline" : "Let's Chat!");
@@ -145,9 +151,9 @@ it.each([true, false])("lets the customer close a failed restore and reopen with
     fireEvent.click(launcher);
     if (outsideHours) {
         await waitFor(() => expect(getStateFromCache(cacheId).appStates.conversationState).toBe(ConversationState.OutOfOffice));
-        expect(facade.startChat).toHaveBeenCalledTimes(1);
+        expect(facade.startChat).toHaveBeenCalledTimes(2);
     } else {
-        await waitFor(() => expect(facade.startChat).toHaveBeenCalledTimes(2));
-        expect(facade.startChat.mock.calls[1][0].liveChatContext).toBeUndefined();
+        await waitFor(() => expect(facade.startChat).toHaveBeenCalledTimes(3));
+        expect(facade.startChat.mock.calls[2][0].liveChatContext).toBeUndefined();
     }
 });

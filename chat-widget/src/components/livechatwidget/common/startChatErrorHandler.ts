@@ -8,8 +8,8 @@ import { DataStoreManager } from "../../../common/contextDataStore/DataStoreMana
 import { Dispatch } from "react";
 import { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
 import { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
+import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
-import type LiveChatContext from "@microsoft/omnichannel-chat-sdk/lib/core/LiveChatContext";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
@@ -25,7 +25,7 @@ const isAuthenticationError = (errorMessage: string): boolean => {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any, isStartChatSuccessful: boolean, savedContext?: LiveChatContext): ConversationState | undefined => {
+export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any, isStartChatSuccessful: boolean, persistedState?: ILiveChatWidgetContext): ConversationState | undefined => {
     if (!ex) {
         logWidgetLoadFailed();
         return;
@@ -65,8 +65,11 @@ export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, 
                 break;
             case ChatSDKErrorName.ConversationDetailsRetrievalFailure:
                 // Another tab may have saved the chat after this widget mounted.
-                if (savedContext) {
-                    dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: savedContext });
+                if (persistedState?.domainStates?.liveChatContext) {
+                    dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: persistedState.domainStates.liveChatContext });
+                    if (persistedState.appStates?.isUserAuthenticated === true) {
+                        dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: true });
+                    }
                 }
                 dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
                 logWidgetLoadFailed(ex);

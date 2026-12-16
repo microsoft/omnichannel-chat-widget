@@ -399,7 +399,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         updateTelemetryData(facadeChatSDK, dispatch);
         return ConversationState.Active;
     } catch (ex) {
-        return handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful, persistedState?.domainStates?.liveChatContext);
+        return handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful, persistedState);
     }
 };
 

@@ -10,6 +10,7 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
+import { createReducer } from "../../../contexts/createReducer";
 import { defaultTelemetryConfiguration } from "../../../common/telemetry/defaultConfigs/defaultTelemetryConfiguration";
 import { handleStartChatError } from "./startChatErrorHandler";
 import { initStartChat } from "./startChat";
@@ -73,6 +74,27 @@ describe("saved chat restore errors", () => {
         expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
         expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
         expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LiveChatWidgetActionType.SET_WIDGET_STATE }));
+    });
+
+    it("keeps the other tab's authentication flag for a retry after a failed lookup", async () => {
+        const { facade, props } = createFacade();
+        const start = jest.spyOn(facade, "startChat").mockRejectedValue(new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503));
+        const authenticated = { ...saved, appStates: { ...saved.appStates, isUserAuthenticated: true } };
+        let local: ILiveChatWidgetContext = {
+            ...saved,
+            appStates: { ...saved.appStates, isUserAuthenticated: false },
+            domainStates: {
+                ...saved.domainStates,
+                liveChatContext: undefined,
+                liveChatConfig: { ...chatConfig, LiveWSAndLiveChatEngJoin: { msdyn_authenticatedsigninoptional: "true" } }
+            }
+        };
+        const reducer = createReducer();
+        await initStartChat(facade, action => { local = reducer(local, action); }, jest.fn(), local, props, { liveChatContext }, authenticated);
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext, wasAuthenticated: true }));
+
+        await initStartChat(facade, jest.fn(), jest.fn(), local, props, { liveChatContext: local.domainStates.liveChatContext });
+        expect(start).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext, wasAuthenticated: true }));
     });
 
     it("clears the saved context when the SDK lookup returns 404", async () => {
