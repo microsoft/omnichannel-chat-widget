@@ -2,6 +2,7 @@
 
 import "@testing-library/jest-dom";
 
+import { cleanup, waitFor } from "@testing-library/react";
 import { initStartChat, prepareStartChat } from "./startChat";
 
 import { BroadcastEvent, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
@@ -12,10 +13,11 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { chatSDKStateCleanUp } from "./endChat";
-import { cleanup } from "@testing-library/react";
 import { createAdapter } from "./createAdapter";
+import { createReducer } from "../../../contexts/createReducer";
 import { getStateFromCache } from "../../../common/utils";
 import { handleStartChatError } from "./startChatErrorHandler";
+import { isCachedChatRestorable } from "./isCachedChatRestorable";
 import { updateTelemetryData } from "./updateSessionDataForTelemetry";
 
 jest.mock("../../../plugins/newMessageEventHandler", () => ({
@@ -662,6 +664,31 @@ describe("startChat - concurrent start chat protection", () => {
 
             expect(mockFacadeChatSDK.startChat).toHaveBeenCalledTimes(1);
             expect(mockFacadeChatSDK.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+        });
+
+        it("keeps a retry from another tab restorable until the adapter is ready", async () => {
+            const failed = cachedState(ConversationState.Error, StartChatFailureType.ConversationDetailsRetrievalFailure);
+            failed.appStates.isUserAuthenticated = true;
+            mockGetStateFromCache.mockReturnValue(failed);
+            const reducer = createReducer();
+            let local = closedState;
+            mockDispatch.mockImplementation(action => { local = reducer(local, action); });
+            const adapter = createDeferred();
+            mockCreateAdapter.mockImplementationOnce(async () => {
+                await adapter.promise;
+                return { activity$: { subscribe: jest.fn() } };
+            });
+            const retry = prepareStartChat(mockProps, mockFacadeChatSDK, closedState, mockDispatch, mockSetAdapter);
+            await waitFor(() => expect(mockCreateAdapter).toHaveBeenCalled());
+            const pending = local;
+            adapter.resolve();
+            await retry;
+
+            expect(isCachedChatRestorable(pending)).toBe(true);
+            expect(pending.domainStates.liveChatContext).toEqual(liveChatContext);
+            expect(pending.appStates.isUserAuthenticated).toBe(true);
+            expect(local.appStates.conversationState).toBe(ConversationState.Active);
+            expect(local.domainStates.startChatFailureType).toBe(StartChatFailureType.Generic);
         });
 
         // initStartChat replays the persisted state after the success dispatches, so replaying the cached

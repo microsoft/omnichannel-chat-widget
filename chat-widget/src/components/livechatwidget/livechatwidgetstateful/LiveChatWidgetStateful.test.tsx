@@ -14,9 +14,11 @@ import { ChatContextStore } from "../../../contexts/ChatContextStore";
 import { FacadeChatSDKStore } from "../../../contexts/FacadeChatSDKStore";
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
+import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { createReducer } from "../../../contexts/createReducer";
 import { getLiveChatWidgetContextInitialState } from "../../../contexts/common/LiveChatWidgetContextInitialState";
 import { isCachedChatRestorable } from "../common/isCachedChatRestorable";
+import type { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetStateful } from "./LiveChatWidgetStateful";
 
 jest.mock("botframework-webchat", () => ({ Components: { Composer: ({ children }: React.PropsWithChildren) => children } }));
@@ -95,6 +97,62 @@ it("keeps customer and agent edits silent and counts the next incoming message o
     expect(broadcast).toHaveBeenCalledWith({ eventName: BroadcastEvent.NewMessageNotification });
 });
 
+function restoreWidget(props: ILiveChatWidgetProps, facade: object) {
+    TelemetryManager.InternalTelemetryData = { lcwRuntimeId: "restore" };
+    jest.spyOn(BroadcastService, "postMessage").mockImplementation(event => BroadcastService.getAnyMessage().next(event));
+    return function Widget({ state }: { state: ReturnType<typeof getLiveChatWidgetContextInitialState> }) {
+        const store = React.useReducer(createReducer(), state);
+        return (
+            <ChatContextStore.Provider value={store}>
+                <FacadeChatSDKStore.Provider value={[facade, jest.fn()]}>
+                    <LiveChatWidgetStateful {...props} />
+                </FacadeChatSDKStore.Provider>
+            </ChatContextStore.Provider>
+        );
+    };
+}
+
+it.each([ConversationState.Error, ConversationState.Loading])("keeps a failed %s chat restorable throughout a retry", async conversationState => {
+    const base = widgetProps(`retry-${conversationState}`);
+    const props = { ...base, controlProps: { ...base.controlProps, hideErrorUIPane: conversationState === ConversationState.Loading } };
+    const initial = getLiveChatWidgetContextInitialState(props);
+    const liveChatContext = { requestId: "saved", chatToken: { chatId: "chat" } };
+    initial.appStates.conversationState = conversationState;
+    initial.appStates.startChatFailed = true;
+    initial.domainStates.widgetElementId = "oc-lcw";
+    initial.domainStates.liveChatContext = liveChatContext;
+    initial.domainStates.startChatFailureType = StartChatFailureType.ConversationDetailsRetrievalFailure;
+    let finishLookup!: () => void;
+    let failStart!: () => void;
+    const facade = {
+        getChatSDK: () => props.chatSDK,
+        getConversationDetails: jest.fn(() => new Promise(resolve => { finishLookup = () => resolve({}); })),
+        startChat: jest.fn(() => new Promise((_, reject) => {
+            failStart = () => reject(new ChatSDKError(ChatSDKErrorName.ConversationInitializationFailure));
+        })),
+        destroy: jest.fn()
+    };
+    const Widget = restoreWidget(props, facade);
+    const { unmount } = render(<Widget state={initial} />);
+    await waitFor(() => expect(facade.getConversationDetails).toHaveBeenCalledTimes(1));
+    const duringLookup = getLiveChatWidgetContextInitialState(props);
+    finishLookup();
+    await waitFor(() => expect(facade.startChat).toHaveBeenCalledTimes(1));
+    const duringStart = getLiveChatWidgetContextInitialState(props);
+    failStart();
+    await waitFor(() => expect(getLiveChatWidgetContextInitialState(props).appStates.startChatFailed).toBe(true));
+    expect(isCachedChatRestorable(getLiveChatWidgetContextInitialState(props))).toBe(false);
+    unmount();
+
+    expect([duringLookup, duringStart].map(isCachedChatRestorable)).toEqual([true, true]);
+    render(<Widget state={duringStart} />);
+    await waitFor(() => expect(facade.getConversationDetails).toHaveBeenCalledTimes(2));
+    finishLookup();
+    await waitFor(() => expect(facade.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext })));
+    failStart();
+    await waitFor(() => expect(getLiveChatWidgetContextInitialState(props).appStates.startChatFailed).toBe(true));
+});
+
 it.each([true, false])("lets the customer close after repeated failures and reopen with hideErrorUIPane (outside hours: %s)", async outsideHours => {
     const base = widgetProps(`restore-${outsideHours}`);
     const props = {
@@ -118,18 +176,7 @@ it.each([true, false])("lets the customer close after repeated failures and reop
         onAgentEndSession: jest.fn(),
         destroy: jest.fn()
     };
-    TelemetryManager.InternalTelemetryData = { lcwRuntimeId: "restore" };
-    jest.spyOn(BroadcastService, "postMessage").mockImplementation(event => BroadcastService.getAnyMessage().next(event));
-    function Widget({ state }: { state: typeof initial }) {
-        const store = React.useReducer(createReducer(), state);
-        return (
-            <ChatContextStore.Provider value={store}>
-                <FacadeChatSDKStore.Provider value={[facade, jest.fn()]}>
-                    <LiveChatWidgetStateful {...props} />
-                </FacadeChatSDKStore.Provider>
-            </ChatContextStore.Provider>
-        );
-    }
+    const Widget = restoreWidget(props, facade);
     const { unmount } = render(<Widget state={initial} />);
     await screen.findByText("We are unable to load chat at this time.");
     const failed = getStateFromCache(cacheId);
@@ -146,6 +193,7 @@ it.each([true, false])("lets the customer close after repeated failures and reop
     const closed = getStateFromCache(cacheId);
     expect(closed.appStates.conversationState).toBe(ConversationState.Closed);
     expect(closed.domainStates.liveChatContext).toBeUndefined();
+    expect(closed.domainStates.startChatFailureType).toBe(StartChatFailureType.Generic);
     expect(isCachedChatRestorable(closed)).toBe(false);
 
     fireEvent.click(launcher);

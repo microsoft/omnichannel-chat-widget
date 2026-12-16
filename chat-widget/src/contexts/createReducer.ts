@@ -544,23 +544,17 @@ const reducer = (state: ILiveChatWidgetContext, action: ILiveChatWidgetAction): 
                 }
             };
 
-        case LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT:
-            inMemory = {
-                ...inMemory,
-                domainStates: {
-                    ...inMemory.domainStates,
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    liveChatContext: action.payload as any
-                }
-            };
-            return {
-                ...state,
-                domainStates: {
-                    ...state.domainStates,
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    liveChatContext: action.payload as any
-                }
-            };
+        case LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT: {
+            // A retry marker belongs to the saved context, not to the next chat.
+            const updateContext = (domain: ILiveChatWidgetContext["domainStates"]) => ({
+                ...domain,
+                liveChatContext: action.payload,
+                startChatFailureType: !action.payload && domain.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure
+                    ? StartChatFailureType.Generic : domain.startChatFailureType
+            });
+            inMemory = { ...inMemory, domainStates: updateContext(inMemory.domainStates) };
+            return { ...state, domainStates: updateContext(state.domainStates) };
+        }
 
         case LiveChatWidgetActionType.SET_WIDGET_STATE:
             inMemory = {

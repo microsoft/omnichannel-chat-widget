@@ -1,5 +1,8 @@
 import { ConversationState } from "../../../contexts/common/ConversationState";
+import type { Dispatch } from "react";
+import type { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
 import { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
+import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { isUndefinedOrEmpty } from "../../../common/utils";
 
@@ -22,4 +25,15 @@ export const isCachedChatRestorable = (state: ILiveChatWidgetContext): boolean =
 
     return (conversationState === ConversationState.Error || conversationState === ConversationState.Loading) &&
         state?.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure;
+};
+
+// A second tab can start the retry without the saved context in its local state.
+export const preserveLookupRetry = (dispatch: Dispatch<ILiveChatWidgetAction>, persistedState?: ILiveChatWidgetContext) => {
+    if (persistedState?.domainStates?.liveChatContext) {
+        dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: persistedState.domainStates.liveChatContext });
+        if (persistedState.appStates?.isUserAuthenticated === true) {
+            dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: true });
+        }
+    }
+    dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
 };

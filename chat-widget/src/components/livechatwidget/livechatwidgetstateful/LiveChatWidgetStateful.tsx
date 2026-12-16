@@ -232,7 +232,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
     useEffect(() => {
         dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILING, payload: false });
-        dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+        // Every render updates shared storage, including the render before the lookup finishes.
+        if (state.domainStates.startChatFailureType !== StartChatFailureType.ConversationDetailsRetrievalFailure || !isCachedChatRestorable(state)) {
+            dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+        }
         state.domainStates.confirmationPaneConfirmedOptionClicked = false;
         state.domainStates.confirmationState = ConfirmationState.NotSet;
         setupClientDataStore();

@@ -4,6 +4,7 @@ import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/Tel
 import { checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
 import { handleChatReconnect, isPersistentEnabled, isReconnectEnabled } from "./reconnectChatHelper";
 import { handleStartChatError, logStartChatComplete, logWidgetLoadComplete } from "./startChatErrorHandler";
+import { isCachedChatRestorable, preserveLookupRetry } from "./isCachedChatRestorable";
 
 import { ActivityStreamHandler } from "./ActivityStreamHandler";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
@@ -23,7 +24,6 @@ import { createAdapter } from "./createAdapter";
 import { createOnNewAdapterActivityHandler } from "../../../plugins/newMessageEventHandler";
 import { createTrackingForFirstMessage } from "../../../firstresponselatency/FirstMessageTrackerFromBot";
 import { isPersistentChatEnabled } from "./liveChatConfigUtils";
-import { isCachedChatRestorable } from "./isCachedChatRestorable";
 import { isMidAuthEnabled } from "./authHelper";
 import { setPostChatContextAndLoadSurvey } from "./setPostChatContextAndLoadSurvey";
 import { shouldSetPreChatIfPersistentChat } from "./persistentChatHelper";
@@ -273,6 +273,8 @@ const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<IL
 const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: ILiveChatWidgetContext): Promise<ConversationState | undefined> => {
     let isStartChatSuccessful = false;
     const persistentChatEnabled = isPersistentChatEnabled(state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode);
+    const retryingLookup = !!params?.liveChatContext &&
+        (persistedState ?? state)?.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure;
 
     if (state?.appStates.conversationState === ConversationState.Closed) {
         // Preventive reset to avoid starting chat with previous requestId which could potentially cause problems
@@ -280,7 +282,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     }
 
     try {
-        if (state?.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure) {
+        if (retryingLookup && persistedState) {
+            preserveLookupRetry(dispatch, persistedState);
+        } else if (!retryingLookup && state?.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure) {
             dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
         }
         // Clear disconnect state on start chat
@@ -367,11 +371,14 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             // Update start chat failure app state if chat loads successfully
             dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILING, payload: false });
             dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Active });
+            if (retryingLookup && !persistedState) {
+                dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+            }
         }
 
         if (persistedState) {
             // A failed restore in another tab can save the context without a top-level chat token.
-            const restoredState = persistedState.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure ? {
+            const restoredState = retryingLookup ? {
                 ...persistedState,
                 appStates: { ...persistedState.appStates, conversationState: ConversationState.Active, startChatFailed: false },
                 domainStates: { ...persistedState.domainStates, chatToken, startChatFailureType: StartChatFailureType.Generic }
@@ -399,7 +406,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         updateTelemetryData(facadeChatSDK, dispatch);
         return ConversationState.Active;
     } catch (ex) {
-        return handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful, persistedState);
+        return handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful, persistedState, retryingLookup);
     }
 };
 

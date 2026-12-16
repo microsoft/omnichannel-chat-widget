@@ -15,6 +15,7 @@ import { StartChatFailureType } from "../../../contexts/common/StartChatFailureT
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { getWidgetCacheIdfromProps } from "../../../common/utils";
+import { preserveLookupRetry } from "./isCachedChatRestorable";
 
 // Helper function to check if error is authentication-related
 const isAuthenticationError = (errorMessage: string): boolean => {
@@ -25,7 +26,10 @@ const isAuthenticationError = (errorMessage: string): boolean => {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any, isStartChatSuccessful: boolean, persistedState?: ILiveChatWidgetContext): ConversationState | undefined => {
+export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any, isStartChatSuccessful: boolean, persistedState?: ILiveChatWidgetContext, retryingLookup = false): ConversationState | undefined => {
+    if (retryingLookup && !(ex instanceof ChatSDKError && ex.message === ChatSDKErrorName.ConversationDetailsRetrievalFailure)) {
+        dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+    }
     if (!ex) {
         logWidgetLoadFailed();
         return;
@@ -64,14 +68,9 @@ export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, 
                 logWidgetLoadCompleteWithError(ex);
                 break;
             case ChatSDKErrorName.ConversationDetailsRetrievalFailure:
-                // Another tab may have saved the chat after this widget mounted.
-                if (persistedState?.domainStates?.liveChatContext) {
-                    dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: persistedState.domainStates.liveChatContext });
-                    if (persistedState.appStates?.isUserAuthenticated === true) {
-                        dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: true });
-                    }
+                if (!retryingLookup) {
+                    preserveLookupRetry(dispatch, persistedState);
                 }
-                dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
                 logWidgetLoadFailed(ex);
                 break;
             case ChatSDKErrorName.InvalidConversation:
