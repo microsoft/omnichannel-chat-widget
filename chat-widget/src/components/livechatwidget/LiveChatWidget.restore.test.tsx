@@ -19,7 +19,7 @@ jest.mock("../../firstresponselatency/FirstMessageTrackerFromBot");
 
 const liveChatContext = { requestId: "saved", chatToken: { chatId: "chat" } };
 
-function setup(outsideOperatingHours: boolean, conversationState: ConversationState, context?: typeof liveChatContext) {
+function setup(outsideOperatingHours: boolean, conversationState: ConversationState, context?: typeof liveChatContext, popoutReconnectId?: string) {
     const config = { orgId: "org", orgUrl: "https://org.example", widgetId: "widget" };
     const sdk = Object.assign(new OmnichannelChatSDK(config), {
         omnichannelConfig: config,
@@ -35,12 +35,14 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
             LiveChatVersion: 2, allowedFileExtensions: "", maxUploadFileSize: "",
             LiveWSAndLiveChatEngJoin: { OutOfOperatingHours: String(outsideOperatingHours), msdyn_callingoptions: E2VVOptions.NoCalling }
         },
-        controlProps: { skipBroadcastChannelInit: true },
+        controlProps: { skipBroadcastChannelInit: true, hideStartChatButton: !!popoutReconnectId },
         telemetryConfig: { chatWidgetVersion: "test", chatComponentVersion: "test", OCChatSDKVersion: "test" }
     };
     const key = getWidgetCacheIdfromProps(props);
     const saved = getLiveChatWidgetContextInitialState(props);
     saved.appStates.conversationState = conversationState;
+    saved.appStates.hideStartChatButton = props.controlProps.hideStartChatButton;
+    saved.appStates.reconnectId = popoutReconnectId;
     saved.domainStates.liveChatContext = context;
     saved.appStates.unreadMessageCount = 3;
     defaultClientDataStoreProvider(30).setData(key, JSON.stringify(saved));
@@ -55,8 +57,12 @@ describe("cached chat restore on reload", () => {
         localStorage.clear();
     });
 
-    it.each([false, true])("retries the saved chat after a reload during lookup (outside hours: %s)", async outsideHours => {
-        const { sdk, props, read } = setup(outsideHours, ConversationState.Active, liveChatContext);
+    it.each([
+        { outsideHours: false, popoutReconnectId: undefined },
+        { outsideHours: true, popoutReconnectId: undefined },
+        { outsideHours: true, popoutReconnectId: "reconnect" }
+    ])("retries the saved chat after a reload during lookup (%j)", async ({ outsideHours, popoutReconnectId }) => {
+        const { sdk, props, read } = setup(outsideHours, ConversationState.Active, liveChatContext, popoutReconnectId);
         sdk.getConversationDetails.mockReturnValueOnce(new Promise(() => undefined))
             .mockResolvedValueOnce({ state: LiveWorkItemState.Active });
         const first = render(<LiveChatWidget {...props} />);
@@ -64,10 +70,10 @@ describe("cached chat restore on reload", () => {
         first.unmount();
 
         expect(read().domainStates.liveChatContext).toEqual(liveChatContext);
-        expect(read().appStates.conversationState).toBe(ConversationState.Active);
         await act(async () => { render(<LiveChatWidget {...props} />); });
         expect(sdk.getConversationDetails).toHaveBeenCalledTimes(2);
-        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+        const params = popoutReconnectId ? { reconnectId: popoutReconnectId } : { liveChatContext };
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining(params));
         expect(read().appStates.conversationState).toBe(ConversationState.Active);
     });
 

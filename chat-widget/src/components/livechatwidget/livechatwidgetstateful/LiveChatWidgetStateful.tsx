@@ -149,7 +149,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     let widgetStateEventId = "";
     const lastLWICheckTimeRef = useRef<number>(0);
     const callInProgress = useRef<boolean>(false);
-    const restoringContext = useRef<StartChatOptionalParams["liveChatContext"]>();
+    const restoringChat = useRef<ILiveChatWidgetContext>();
     let optionalParams: StartChatOptionalParams;
     let activeCachedChatExist = false;
 
@@ -174,7 +174,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         let isChatValid = false;
         //Start a chat from cache/reconnectid
         if (activeCachedChatExist === true) {
-            restoringContext.current = optionalParams.liveChatContext;
+            restoringChat.current = state.appStates.conversationState === ConversationState.Active ? state : undefined;
             try {
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
 
@@ -188,7 +188,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                     return;
                 }
             } finally {
-                restoringContext.current = undefined;
+                restoringChat.current = undefined;
             }
 
             BroadcastService.postMessage({
@@ -770,8 +770,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         widgetStateEventId = getWidgetCacheIdfromProps(props);
 
         // Keep the saved Active snapshot until this restore finishes. A reload cannot resume Loading.
-        if (state.appStates.conversationState === ConversationState.Loading && restoringContext.current &&
-            state.domainStates.liveChatContext === restoringContext.current && !state.appStates.startChatFailed &&
+        const saved = restoringChat.current;
+        if (saved && state.appStates.conversationState === ConversationState.Loading &&
+            state.domainStates.liveChatContext === saved.domainStates.liveChatContext &&
+            state.appStates.reconnectId === saved.appStates.reconnectId && !state.appStates.startChatFailed &&
             state.appStates.conversationEndedBy === ConversationEndEntity.NotSet) {
             return;
         }
