@@ -3,6 +3,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
 import { E2VVOptions, LiveWorkItemState } from "../../common/Constants";
+import { BroadcastEvent } from "../../common/telemetry/TelemetryConstants";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
 import { getWidgetCacheIdfromProps } from "../../common/utils";
 import { ConversationState } from "../../contexts/common/ConversationState";
@@ -19,24 +20,29 @@ jest.mock("../../firstresponselatency/FirstMessageTrackerFromBot");
 
 const liveChatContext = { requestId: "saved", chatToken: { chatId: "chat" } };
 
-function setup(outsideOperatingHours: boolean, conversationState: ConversationState, context?: typeof liveChatContext, popoutReconnectId?: string, autoReconnect = false) {
+function setup(outsideOperatingHours: boolean, conversationState: ConversationState, context?: typeof liveChatContext,
+    { popoutReconnectId, autoReconnect = false, signedOut = false }: { popoutReconnectId?: string; autoReconnect?: boolean; signedOut?: boolean } = {}) {
     const config = { orgId: "org", orgUrl: "https://org.example", widgetId: "widget" };
     const sdk = Object.assign(new OmnichannelChatSDK(config), {
         omnichannelConfig: config,
         getConversationDetails: jest.fn(),
         getChatReconnectContext: jest.fn(),
         startChat: jest.fn(() => new Promise<void>(() => undefined)),
+        getCurrentLiveChatContext: jest.fn(),
+        createChatAdapter: jest.fn(() => new Promise(() => undefined)),
         onNewMessage: jest.fn(),
         onAgentEndSession: jest.fn()
     });
     const props = {
         chatSDK: sdk,
+        getAuthToken: async () => null,
         chatConfig: {
-            ChatWidgetLanguage: {}, DataMaskingInfo: {}, LiveChatConfigAuthSettings: {},
+            ChatWidgetLanguage: {}, DataMaskingInfo: {}, LiveChatConfigAuthSettings: signedOut ? { msdyn_javascriptclientfunction: "getAuthToken" } : {},
             LiveChatVersion: 2, allowedFileExtensions: "", maxUploadFileSize: "",
             LiveWSAndLiveChatEngJoin: {
                 OutOfOperatingHours: String(outsideOperatingHours),
                 msdyn_callingoptions: E2VVOptions.NoCalling,
+                msdyn_authenticatedsigninoptional: String(signedOut),
                 msdyn_enablechatreconnect: String(autoReconnect)
             }
         },
@@ -48,6 +54,7 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
     saved.appStates.conversationState = conversationState;
     saved.appStates.hideStartChatButton = props.controlProps.hideStartChatButton;
     saved.appStates.reconnectId = popoutReconnectId;
+    saved.appStates.isUserAuthenticated = signedOut;
     saved.domainStates.liveChatContext = context;
     saved.appStates.unreadMessageCount = 3;
     defaultClientDataStoreProvider(30).setData(key, JSON.stringify(saved));
@@ -67,7 +74,7 @@ describe("cached chat restore on reload", () => {
         { outsideHours: true, popoutReconnectId: undefined },
         { outsideHours: true, popoutReconnectId: "reconnect" }
     ])("retries the saved chat after a reload during lookup (%j)", async ({ outsideHours, popoutReconnectId }) => {
-        const { sdk, props, read } = setup(outsideHours, ConversationState.Active, liveChatContext, popoutReconnectId);
+        const { sdk, props, read } = setup(outsideHours, ConversationState.Active, liveChatContext, { popoutReconnectId });
         sdk.getConversationDetails.mockReturnValueOnce(new Promise(() => undefined))
             .mockResolvedValueOnce({ state: LiveWorkItemState.Active });
         const first = render(<LiveChatWidget {...props} />);
@@ -83,16 +90,54 @@ describe("cached chat restore on reload", () => {
     });
 
     it.each([undefined, "previous"])("retries an after-hours popout when reconnect supplies a new ID during restore (%#)", async savedId => {
-        const { sdk, props } = setup(true, ConversationState.Active, liveChatContext, savedId, true);
+        const { sdk, props, read } = setup(true, ConversationState.Active, liveChatContext, { popoutReconnectId: savedId, autoReconnect: true });
         sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
-        sdk.getChatReconnectContext.mockResolvedValue({ reconnectId: "current" });
+        sdk.getChatReconnectContext.mockResolvedValueOnce({ reconnectId: "current" }).mockResolvedValueOnce({});
         const first = render(<LiveChatWidget {...props} />);
         await waitFor(() => expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ reconnectId: "current" })));
         first.unmount();
 
+        expect(read().appStates.reconnectId).toBe("current");
         await act(async () => { render(<LiveChatWidget {...props} />); });
         expect(sdk.getConversationDetails).toHaveBeenCalledTimes(2);
         expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ reconnectId: "current" }));
+    });
+
+    it("persists custom context and minimize updates during a pending lookup", async () => {
+        const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext);
+        sdk.getConversationDetails.mockReturnValue(new Promise(() => undefined));
+        render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.getConversationDetails).toHaveBeenCalled());
+        const customContext = { contextVariables: { topic: "order" } };
+        act(() => {
+            BroadcastService.postMessage({ eventName: BroadcastEvent.SetCustomContext, payload: customContext });
+            BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } });
+        });
+        expect(read().domainStates.customContext).toEqual(customContext);
+        expect(read().appStates).toMatchObject({ conversationState: ConversationState.Active, isMinimized: true });
+    });
+
+    it.each([undefined, "previous"])("retries only the replacement chat after sign-out during restore (%#)", async popoutReconnectId => {
+        const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext, { popoutReconnectId, signedOut: true });
+        const replacement = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        let finishStart!: () => void;
+        sdk.startChat.mockReturnValueOnce(new Promise<void>(resolve => { finishStart = resolve; }));
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getCurrentLiveChatContext.mockResolvedValue(replacement);
+        const first = render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ wasAuthenticated: true })));
+        expect(sdk.startChat).not.toHaveBeenCalledWith(expect.objectContaining({ reconnectId: "previous" }));
+        expect(sdk.startChat).not.toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        expect(read().appStates.reconnectId).toBeUndefined();
+        expect(read().appStates.unreadMessageCount).toBe(0);
+        await act(async () => { finishStart(); });
+        await waitFor(() => expect(sdk.createChatAdapter).toHaveBeenCalled());
+        first.unmount();
+        expect(read().domainStates.liveChatContext).toEqual(replacement);
+        expect(read().appStates.isUserAuthenticated).toBe(false);
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: replacement }));
     });
 
     it("saves a failed restore even when the error pane uses Loading", async () => {

@@ -233,6 +233,8 @@ const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<IL
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: any): Promise<boolean> => {
     let isStartChatSuccessful = false;
+    let reconnectDiscarded = false;
+    let replacementContext: object | undefined;
     const persistentChatEnabled = isPersistentChatEnabled(state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode);
 
     if (state?.appStates.conversationState === ConversationState.Closed) {
@@ -293,9 +295,33 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             // 1. tokenRing() - checks authentication, calls handleAuthentication() if needed
             // 2. Mid-auth: If no token, sets deferInitialAuth=true for unauthenticated flow
             // 3. Mid-auth: On reconnect with valid token, calls authenticateChat to upgrade conversation
-            await facadeChatSDK.startChat(startChatOptionalParams);
+            if (startChatOptionalParams.wasAuthenticated && (params?.liveChatContext || params?.reconnectId)) {
+                await facadeChatSDK.startChat(startChatOptionalParams, () => {
+                    reconnectDiscarded = true;
+                    dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
+                    dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
+                    dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: undefined });
+                    dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
+                    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+                });
+            } else {
+                await facadeChatSDK.startChat(startChatOptionalParams);
+            }
             logStartChatComplete();
             isStartChatSuccessful = true;
+            // After sign-out the SDK starts a different chat. Save it before adapter setup can stall.
+            if (reconnectDiscarded && !persistentChatEnabled) {
+                try {
+                    replacementContext = await facadeChatSDK.getCurrentLiveChatContext();
+                    dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: replacementContext });
+                } catch (error) {
+                    TelemetryHelper.logSDKEvent(LogLevel.WARN, {
+                        Event: TelemetryEvent.StartChatMethodException,
+                        Description: "Could not read the replacement chat context. Retry after adapter setup.",
+                        ExceptionDetails: { exception: error }
+                    });
+                }
+            }
             await createAdapterAndSubscribe(facadeChatSDK, dispatch, setAdapter, startTime, props);
 
         } catch (error) {
@@ -326,7 +352,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Active });
         }
 
-        if (persistedState) {
+        if (persistedState && !reconnectDiscarded) {
             dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: persistedState });
             logWidgetLoadComplete(WidgetLoadTelemetryMessage.PersistedStateRetrievedMessage);
             // Set post chat context in state, load in background to do not block the load
@@ -335,7 +361,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         }
 
         // Persistent Chat relies on the `reconnectId` retrieved from reconnectablechats API to reconnect upon start chat and not `liveChatContext`
-        if (!persistentChatEnabled) {
+        if (!persistentChatEnabled && isUndefinedOrEmpty(replacementContext)) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const liveChatContext: any = await facadeChatSDK?.getCurrentLiveChatContext();
             // eslint-disable-next-line @typescript-eslint/no-explicit-any

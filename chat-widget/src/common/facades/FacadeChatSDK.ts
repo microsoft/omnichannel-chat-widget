@@ -457,7 +457,7 @@ export class FacadeChatSDK {
         return this.validateAndExecuteCall("getChatReconnectContext", () => this.chatSDK.getChatReconnectContext(optionalParams));
     }
 
-    public async startChat(optionalParams: StartChatOptionalParams = {}): Promise<void> {
+    public async startChat(optionalParams: StartChatOptionalParams = {}, onReconnectDiscarded?: () => void): Promise<void> {
         const midAuthEnabled = isMidAuthEnabled(this.chatConfig);
         const isReconnect = !!optionalParams.liveChatContext || !!optionalParams.reconnectId;
         const wasPreviousSessionAuthenticated = optionalParams.wasAuthenticated === true;
@@ -473,6 +473,7 @@ export class FacadeChatSDK {
                 if (shouldClearReconnectParams) {
                     delete optionalParams.liveChatContext;
                     delete optionalParams.reconnectId;
+                    onReconnectDiscarded?.();
                 }
             }
 

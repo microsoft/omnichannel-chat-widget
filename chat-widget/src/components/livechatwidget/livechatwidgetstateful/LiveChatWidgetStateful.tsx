@@ -769,19 +769,20 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
         widgetStateEventId = getWidgetCacheIdfromProps(props);
 
-        // Reconnect can refresh the ID during restore. Clearing a saved ID still signals cleanup.
+        // Keep the UI loading, but publish the latest restorable state until the adapter is ready.
         const saved = restoringChat.current;
-        if (saved && state.appStates.conversationState === ConversationState.Loading &&
-            state.domainStates.liveChatContext === saved.domainStates.liveChatContext &&
-            (!saved.appStates.reconnectId || state.appStates.reconnectId) &&
-            !state.appStates.startChatFailed && state.appStates.conversationEndedBy === ConversationEndEntity.NotSet) {
-            return;
-        }
+        const { appStates, domainStates } = state;
+        const canRestore = saved && appStates.conversationState === ConversationState.Loading &&
+            !appStates.startChatFailed && appStates.conversationEndedBy === ConversationEndEntity.NotSet &&
+            (domainStates.liveChatContext === saved.domainStates.liveChatContext
+                ? !saved.appStates.reconnectId || appStates.reconnectId
+                : !isUndefinedOrEmpty(domainStates.liveChatContext));
 
         const chatWidgetStateChangeEvent: ICustomEvent = {
             eventName: widgetStateEventId,
             payload: {
-                ...state
+                ...state,
+                appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
             }
         };
         BroadcastService.postMessage(chatWidgetStateChangeEvent);

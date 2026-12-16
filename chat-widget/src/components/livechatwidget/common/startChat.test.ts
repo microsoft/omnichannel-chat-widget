@@ -7,6 +7,7 @@ import { initStartChat } from "./startChat";
 import { ActivityStreamHandler } from "./ActivityStreamHandler";
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
+import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { cleanup } from "@testing-library/react";
@@ -620,6 +621,25 @@ describe("startChat - startTime timing validation tests", () => {
             const startChatParams = mockFacadeChatSDK.startChat.mock.calls[0][0];
             // persistedState.isUserAuthenticated is true, so wasAuthenticated should be true
             expect(startChatParams.wasAuthenticated).toBe(true);
+        });
+
+        it("retries a replacement context read after adapter setup without restoring the signed-out chat", async () => {
+            isMidAuthEnabled.mockReturnValue(true);
+            const saved = {
+                appStates: { isUserAuthenticated: true },
+                domainStates: { liveChatContext: { requestId: "old", chatToken: { chatId: "old" } } }
+            };
+            const replacement = { requestId: "new" };
+            mockFacadeChatSDK.startChat.mockImplementationOnce(async (_params, onReconnectDiscarded) => {
+                onReconnectDiscarded?.();
+            });
+            mockFacadeChatSDK.getCurrentLiveChatContext.mockRejectedValueOnce(new Error("Not ready")).mockResolvedValueOnce(replacement);
+
+            const started = await initStartChat(mockFacadeChatSDK, mockDispatch, mockSetAdapter, undefined, {}, saved.domainStates, saved);
+
+            expect(started).toBe(true);
+            expect(mockDispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: saved });
+            expect(mockDispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: replacement });
         });
 
         it("should include wasAuthenticated in optional params when mid-auth enabled", async () => {
