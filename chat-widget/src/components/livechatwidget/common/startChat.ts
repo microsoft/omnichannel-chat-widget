@@ -240,9 +240,29 @@ const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<IL
 
             // Keep the same guard through the survey lookup and fresh start. A hidden launcher
             // has no button to restart the expired chat, and a broadcast can arrive while Closed.
+            if (state.appStates.isUserAuthenticated) {
+                dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+            }
             const freshParams = await prepareNewChat(facadeChatSDK, dispatch, false, false, state, props);
             if (freshParams) {
-                return initStartChatInternal(facadeChatSDK, dispatch, setAdapter, state, props, freshParams);
+                // React has not necessarily rendered the cleanup and Loading actions yet.
+                const freshState = {
+                    ...state,
+                    appStates: {
+                        ...state.appStates,
+                        conversationState: ConversationState.Loading,
+                        isUserAuthenticated: false,
+                        isMinimized: false,
+                        chatDisconnectEventReceived: false
+                    },
+                    domainStates: {
+                        ...state.domainStates,
+                        liveChatContext: undefined,
+                        chatToken: undefined,
+                        startChatFailureType: StartChatFailureType.Generic
+                    }
+                };
+                return initStartChatInternal(facadeChatSDK, dispatch, setAdapter, freshState, props, freshParams);
             }
         },
         props);

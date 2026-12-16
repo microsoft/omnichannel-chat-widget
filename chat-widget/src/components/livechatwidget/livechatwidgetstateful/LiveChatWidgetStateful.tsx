@@ -63,12 +63,14 @@ import { IScrollBarProps } from "../interfaces/IScrollBarProps";
 import { ITimer } from "../../../common/interfaces/ITimer";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import LoadingPaneStateful from "../../loadingpanestateful/LoadingPaneStateful";
+import type OmnichannelMessage from "@microsoft/omnichannel-chat-sdk/lib/core/messaging/OmnichannelMessage";
 import OutOfOfficeHoursPaneStateful from "../../ooohpanestateful/OOOHPaneStateful";
 import PostChatLoadingPaneStateful from "../../postchatloadingpanestateful/PostChatLoadingPaneStateful";
 import PostChatSurveyPaneStateful from "../../postchatsurveypanestateful/PostChatSurveyPaneStateful";
 import PreChatSurveyPaneStateful from "../../prechatsurveypanestateful/PreChatSurveyPaneStateful";
 import ProactiveChatPaneStateful from "../../proactivechatpanestateful/ProactiveChatPaneStateful";
 import ReconnectChatPaneStateful from "../../reconnectchatpanestateful/ReconnectChatPaneStateful";
+import { ResourceType } from "@microsoft/omnichannel-chat-sdk/lib/core/messaging/OmnichannelMessage";
 import StartChatErrorPaneStateful from "../../startchaterrorpanestateful/StartChatErrorPaneStateful";
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
@@ -603,7 +605,11 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     useEffect(() => {
         // On new message
         if (state.appStates.conversationState === ConversationState.Active) {
-            facadeChatSDK?.onNewMessage(() => {
+            facadeChatSDK?.onNewMessage((message: OmnichannelMessage) => {
+                if (message?.resourceType === ResourceType.MessageUpdate) {
+                    return;
+                }
+
                 // Track the message count
                 currentMessageCountRef.current++;
                 dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: currentMessageCountRef.current + 1 });

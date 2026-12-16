@@ -10,11 +10,21 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
+import { defaultTelemetryConfiguration } from "../../../common/telemetry/defaultConfigs/defaultTelemetryConfiguration";
 import { handleStartChatError } from "./startChatErrorHandler";
 import { initStartChat } from "./startChat";
 
 describe("saved chat restore errors", () => {
     const liveChatContext = { requestId: "saved-request", chatToken: { chatId: "saved-chat" } };
+    const chatConfig = {
+        ChatWidgetLanguage: undefined,
+        DataMaskingInfo: undefined,
+        LiveChatConfigAuthSettings: undefined,
+        LiveChatVersion: 2,
+        LiveWSAndLiveChatEngJoin: undefined,
+        allowedFileExtensions: "",
+        maxUploadFileSize: ""
+    };
     const saved = {
         appStates: { conversationState: ConversationState.Active },
         domainStates: { liveChatContext, customContext: { source: "restore" } }
@@ -25,39 +35,39 @@ describe("saved chat restore errors", () => {
         spyOn(TelemetryHelper, "logLoadingEventToAllTelemetry").and.callFake(() => false);
     });
 
-    const restoreWithLookupFailure = async (status: number) => {
+    const createFacade = () => {
         const chatSDK = new OmnichannelChatSDK(
             { orgId: "org", orgUrl: "https://org.example", widgetId: "widget" },
             { telemetry: { disable: true } }
         );
-        const getLWIDetails = jest.fn().mockRejectedValue({ response: { status } });
-        chatSDK.OCClient = { getLWIDetails };
-        chatSDK.isInitialized = true;
         const facade = new FacadeChatSDK({
             chatSDK,
-            chatConfig: {
-                ChatWidgetLanguage: undefined,
-                DataMaskingInfo: undefined,
-                LiveChatConfigAuthSettings: undefined,
-                LiveChatVersion: 2,
-                LiveWSAndLiveChatEngJoin: undefined,
-                allowedFileExtensions: "",
-                maxUploadFileSize: ""
-            },
+            chatConfig,
             isAuthenticated: false,
             isSDKMocked: false
         }, false);
+        return { facade, props: { chatSDK, telemetryConfig: defaultTelemetryConfiguration } };
+    };
+
+    const restoreWithLookupFailure = async (status: number) => {
+        const { facade, props } = createFacade();
+        const { chatSDK } = props;
+        const getLWIDetails = jest.fn().mockRejectedValue({ response: { status } });
+        chatSDK.OCClient = { getLWIDetails };
+        chatSDK.isInitialized = true;
         const dispatch = jest.fn();
         const local = { ...saved, domainStates: { ...saved.domainStates, liveChatContext: undefined } };
 
-        await initStartChat(facade, dispatch, jest.fn(), local, {}, { liveChatContext }, saved);
+        await initStartChat(facade, dispatch, jest.fn(), local, props, { liveChatContext }, saved);
 
         expect(getLWIDetails).toHaveBeenCalledWith(liveChatContext.requestId, expect.anything());
-        return dispatch;
+        return { dispatch, chatToken: await facade.getChatToken(), requestId: chatSDK.requestId };
     };
 
     it("keeps the context from another tab when the SDK lookup returns 503", async () => {
-        const dispatch = await restoreWithLookupFailure(503);
+        const { dispatch, chatToken, requestId } = await restoreWithLookupFailure(503);
+        expect(chatToken).toEqual(liveChatContext.chatToken);
+        expect(requestId).toBe(liveChatContext.requestId);
 
         expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: liveChatContext });
         expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
@@ -66,8 +76,10 @@ describe("saved chat restore errors", () => {
     });
 
     it("clears the saved context when the SDK lookup returns 404", async () => {
-        const dispatch = await restoreWithLookupFailure(404);
+        const { dispatch, chatToken, requestId } = await restoreWithLookupFailure(404);
 
+        expect(chatToken).toEqual({});
+        expect(requestId).not.toBe(liveChatContext.requestId);
         expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
         expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
         expect(dispatch).not.toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
@@ -76,44 +88,52 @@ describe("saved chat restore errors", () => {
     it.each([ChatSDKErrorName.InvalidConversation, ChatSDKErrorName.ClosedConversation])(
         "opens pre-chat for a hidden launcher after the SDK confirms %s", async error => {
             const dispatch = jest.fn();
-            const facade = {
-                getChatSDK: () => ({}),
-                startChat: jest.fn().mockRejectedValue(new ChatSDKError(error)),
-                getPreChatSurvey: jest.fn().mockResolvedValue("survey")
-            } as FacadeChatSDK;
-            const state = { ...saved, appStates: { ...saved.appStates, hideStartChatButton: true } };
+            const { facade, props } = createFacade();
+            jest.spyOn(facade, "startChat").mockRejectedValue(new ChatSDKError(error));
+            jest.spyOn(facade, "getPreChatSurvey").mockResolvedValue("survey");
+            const state = { ...saved, appStates: { ...saved.appStates, hideStartChatButton: true, isUserAuthenticated: true } };
 
-            await initStartChat(facade, dispatch, jest.fn(), state, { controlProps: { hideStartChatButton: true } }, { liveChatContext });
+            await initStartChat(facade, dispatch, jest.fn(), state, { ...props, controlProps: { hideStartChatButton: true } }, { liveChatContext });
 
             expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
+            expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
             expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Prechat });
             expect(facade.startChat).toHaveBeenCalledTimes(1);
         }
     );
 
     it("starts once without the expired context when the hidden launcher has no survey", async () => {
-        const facade = {
-            getChatSDK: () => ({}),
-            startChat: jest.fn().mockRejectedValue(new ChatSDKError(ChatSDKErrorName.InvalidConversation, 404)),
-            getPreChatSurvey: jest.fn().mockResolvedValue("")
-        } as FacadeChatSDK;
-        const state = { ...saved, appStates: { ...saved.appStates, hideStartChatButton: true } };
+        const { facade, props } = createFacade();
+        jest.spyOn(facade, "startChat").mockRejectedValueOnce(new ChatSDKError(ChatSDKErrorName.InvalidConversation, 404))
+            .mockRejectedValue(new ChatSDKError(ChatSDKErrorName.ConversationInitializationFailure));
+        jest.spyOn(facade, "getPreChatSurvey").mockResolvedValue("");
+        const state = {
+            ...saved,
+            appStates: { ...saved.appStates, hideStartChatButton: true, isUserAuthenticated: true },
+            domainStates: {
+                ...saved.domainStates,
+                liveChatConfig: { ...chatConfig, LiveWSAndLiveChatEngJoin: { msdyn_authenticatedsigninoptional: "true" } },
+                startChatFailureType: StartChatFailureType.ConversationDetailsRetrievalFailure
+            }
+        };
+        const dispatch = jest.fn();
 
-        await initStartChat(facade, jest.fn(), jest.fn(), state, { controlProps: { hideStartChatButton: true } }, { liveChatContext });
+        await initStartChat(facade, dispatch, jest.fn(), state, { ...props, controlProps: { hideStartChatButton: true } }, { liveChatContext });
 
         expect(facade.startChat).toHaveBeenCalledTimes(2);
+        expect(facade.startChat).toHaveBeenNthCalledWith(1, expect.objectContaining({ liveChatContext, wasAuthenticated: true }));
+        expect(facade.startChat).toHaveBeenLastCalledWith(expect.objectContaining({ wasAuthenticated: false }));
         expect(facade.startChat).toHaveBeenLastCalledWith(expect.not.objectContaining({ liveChatContext: expect.anything() }));
+        expect(dispatch.mock.calls.filter(([action]) => action.type === LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE)).toHaveLength(1);
     });
 
     it("does not start over after a transient lookup failure with a hidden launcher", async () => {
-        const facade = {
-            getChatSDK: () => ({}),
-            startChat: jest.fn().mockRejectedValue(new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503)),
-            getPreChatSurvey: jest.fn()
-        } as FacadeChatSDK;
+        const { facade, props } = createFacade();
+        jest.spyOn(facade, "startChat").mockRejectedValue(new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503));
+        jest.spyOn(facade, "getPreChatSurvey").mockResolvedValue("");
         const state = { ...saved, appStates: { ...saved.appStates, hideStartChatButton: true } };
 
-        await initStartChat(facade, jest.fn(), jest.fn(), state, { controlProps: { hideStartChatButton: true } }, { liveChatContext });
+        await initStartChat(facade, jest.fn(), jest.fn(), state, { ...props, controlProps: { hideStartChatButton: true } }, { liveChatContext });
 
         expect(facade.getPreChatSurvey).not.toHaveBeenCalled();
         expect(facade.startChat).toHaveBeenCalledTimes(1);
