@@ -61,13 +61,19 @@ const advance = async (ms: number, step = 50) => {
 describe("BotAuthActivitySubscriber", () => {
     let subscriptions: IFakeSubscription[];
     let host: IFakeHost;
+    let requestTimes: number[];
+    let startTime: number;
 
     const deliver = (payload: any) => subscriptions
         .filter(s => s.active)
         .forEach(s => s.callback({ eventName: BroadcastEvent.BotAuthConfigResponse, payload }));
 
     const onPost = (event: any) => {
-        if (event.eventName !== BroadcastEvent.BotAuthConfigRequest || host.mode === "none") {
+        if (event.eventName !== BroadcastEvent.BotAuthConfigRequest) {
+            return;
+        }
+        requestTimes.push(Date.now() - startTime);
+        if (host.mode === "none") {
             return;
         }
         // Snapshot taken when the request arrives; delivered asynchronously like a BroadcastChannel message.
@@ -85,6 +91,14 @@ describe("BotAuthActivitySubscriber", () => {
     const completeProviderAt = (atMs: number, show: boolean) => setTimeout(() => {
         host.stored = show;
     }, atMs);
+
+    // The page registers its provider at atMs, so only replies to later requests carry functionIsSet.
+    const registerProviderAt = (atMs: number) => {
+        host.providerRegistered = false;
+        setTimeout(() => {
+            host.providerRegistered = true;
+        }, atMs);
+    };
 
     const postedEvents = (eventName: string) => (BroadcastService.postMessage as jest.Mock).mock.calls
         .map(([event]) => event)
@@ -129,6 +143,8 @@ describe("BotAuthActivitySubscriber", () => {
         jest.useFakeTimers();
         jest.clearAllMocks();
         subscriptions = [];
+        requestTimes = [];
+        startTime = Date.now();
         host = { mode: "new", providerRegistered: true, replyDelayMs: 0 };
         (BroadcastService.getMessageByEventName as jest.Mock).mockImplementation(() => ({
             subscribe: (callback: (data: any) => void) => {
@@ -208,6 +224,61 @@ describe("BotAuthActivitySubscriber", () => {
             expect(elapsed).toBe(0);
             expect(requestCount()).toBe(1);
             expectCleanedUp();
+        });
+    });
+
+    describe("when the provider registers after the card (flag first seen in the 3 s final reply)", () => {
+        it("keeps polling on the 1 s cadence and reads a decision stored at 4 s", async () => {
+            registerProviderAt(2500);
+            const { result, isSettled } = await startApply(true);
+            completeProviderAt(4000, false);
+
+            const elapsed = await runToEnd(isSettled);
+
+            expect(await result).toBeUndefined();
+            expect(elapsed).toBe(4000);
+            expect(requestTimes).toEqual([0, 1000, 2000, 3000, 4000]);
+            expectWaitEnded("outcome: response, response: false, attempts: 5, waitMs: 4000, providerRegistered: true, extendedWait: true");
+            expectCleanedUp();
+        });
+
+        it("falls back about 100 ms after the original 6 s final request when there's no decision", async () => {
+            registerProviderAt(2500);
+            const { activity, result, isSettled } = await startApply();
+
+            const elapsed = await runToEnd(isSettled);
+
+            expect(await result).toBe(activity);
+            expect(elapsed).toBe(EXTENDED_BOT_AUTH_WAIT_MS + FINAL_BOT_AUTH_REQUEST_GRACE_MS);
+            expect(requestTimes).toEqual([0, 1000, 2000, 3000, 4000, 5000, 6000]);
+            expectWaitEnded("outcome: noResponse, response: undefined, attempts: 7, waitMs: 6100, providerRegistered: true, extendedWait: true");
+            expectCleanedUp();
+        });
+
+        it("reports no extension when the first flag and a decision arrive together on the 3 s final request", async () => {
+            registerProviderAt(2500);
+            const { result, isSettled } = await startApply(true);
+            completeProviderAt(2500, false);
+
+            const elapsed = await runToEnd(isSettled);
+
+            expect(await result).toBeUndefined();
+            expect(elapsed).toBe(3000);
+            expect(requestTimes).toEqual([0, 1000, 2000, 3000]);
+            expectWaitEnded("outcome: response, response: false, attempts: 4, waitMs: 3000, providerRegistered: true, extendedWait: false");
+            expectCleanedUp();
+        });
+
+        it("doesn't extend a wait the customer configured", async () => {
+            registerProviderAt(2500);
+            const { activity, result, isSettled } = await startApply(undefined, { fetchBotAuthConfigRetries: 3 });
+
+            const elapsed = await runToEnd(isSettled);
+
+            expect(await result).toBe(activity);
+            expect(elapsed).toBe(3000);
+            expect(requestTimes).toEqual([0, 1000, 2000]);
+            expectWaitEnded("attempts: 3, waitMs: 3000, providerRegistered: false, extendedWait: false");
         });
     });
 

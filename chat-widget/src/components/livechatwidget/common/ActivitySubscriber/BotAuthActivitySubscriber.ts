@@ -70,36 +70,53 @@ const fetchBotAuthConfig = async (retries: number, interval: number, fallback: b
         });
 
     // Without the host's provider flag, the wait is retries x interval (3 s by default).
-    const regularAttempts = () => (defaultTiming && providerRegistered)
-        ? Math.max(retries, Math.ceil(EXTENDED_BOT_AUTH_WAIT_MS / interval))
-        : retries;
+    const extendedAttempts = Math.max(retries, Math.ceil(EXTENDED_BOT_AUTH_WAIT_MS / interval));
+    const waitFor = async (waitMs: number) => {
+        await Promise.race([new Promise(resolve => { timer = setTimeout(resolve, waitMs); }), responseReceived]);
+        clearTimeout(timer);
+    };
     const requestAndWait = async (waitMs: number) => {
         TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
             Event: TelemetryEvent.SetBotAuthProviderFetchConfig,
         });
         const botAuthConfigRequestEvent: ICustomEvent = { eventName: BroadcastEvent.BotAuthConfigRequest };
         BroadcastService.postMessage(botAuthConfigRequestEvent);
-        await Promise.race([new Promise(resolve => { timer = setTimeout(resolve, waitMs); }), responseReceived]);
-        clearTimeout(timer);
+        await waitFor(waitMs);
     };
     let attempts = 0;
+    // True only if the widget kept waiting past the base final request's grace period.
+    let extendedWait = false;
     const logWaitEnded = (outcome: string) => {
         TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
             Event: TelemetryEvent.SetBotAuthProviderFetchConfig,
-            Description: `Bot auth config wait ended. outcome: ${outcome}, response: ${response}, attempts: ${attempts}, waitMs: ${Date.now() - startTime}, providerRegistered: ${providerRegistered}, extendedWait: ${regularAttempts() > retries}`
+            Description: `Bot auth config wait ended. outcome: ${outcome}, response: ${response}, attempts: ${attempts}, waitMs: ${Date.now() - startTime}, providerRegistered: ${providerRegistered}, extendedWait: ${extendedWait}`
         });
     };
 
     try {
-        // Every attempt, including the last, waits up to one interval for its reply.
-        while (response === undefined && attempts < regularAttempts()) {
+        // Every regular attempt, including the last, waits up to one interval for its reply.
+        while (response === undefined && attempts < retries) {
             attempts++;
             await requestAndWait(interval);
         }
-        // With default timing only, read the host's result once more at the end of the wait.
+        // With default timing only, read the host's result once more at the end of the base wait.
         if (response === undefined && defaultTiming) {
             attempts++;
             await requestAndWait(FINAL_BOT_AUTH_REQUEST_GRACE_MS);
+            // If the host has reported a registered provider (earlier or in this reply) and there's still no
+            // decision, keep polling on the same cadence up to the extended final request. The wait doesn't restart.
+            if (response === undefined && providerRegistered) {
+                extendedWait = true;
+                await waitFor(interval - FINAL_BOT_AUTH_REQUEST_GRACE_MS);
+                while (response === undefined && attempts < extendedAttempts) {
+                    attempts++;
+                    await requestAndWait(interval);
+                }
+                if (response === undefined) {
+                    attempts++;
+                    await requestAndWait(FINAL_BOT_AUTH_REQUEST_GRACE_MS);
+                }
+            }
         }
         logWaitEnded(response !== undefined ? "response" : "noResponse");
         if (response !== undefined) {
