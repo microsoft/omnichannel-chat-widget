@@ -15,12 +15,12 @@ let sessionWriterId: string | undefined;
 type RestoreEvent = ICustomEvent & { restoreWriterId?: string; discardedIds?: string[] };
 
 export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInMins: number, storageType: StorageType) => {
-    const save = (message: RestoreEvent, direct = false) => {
+    const save = (message: RestoreEvent) => {
         try {
             // A cleanup can still carry the old chat token. It is not a replacement chat.
             const reset = message.discardedIds?.length && !message.payload?.domainStates?.liveChatContext;
             return defaultClientDataStoreProvider(ttlInMins, storageType).setData(widgetCacheId, JSON.stringify(message.payload), {
-                ids: reset ? [] : chatKeys(message.payload), discardedIds: message.discardedIds, direct
+                ids: reset ? [] : chatKeys(message.payload), discardedIds: message.discardedIds
             });
         } catch (error) {
             console.error("Error in setting data to localstorage", error);
@@ -44,6 +44,6 @@ export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInM
         // A reconnect-only restore can publish a refreshed ID before sign-out clears it.
         const discardedIds = chatKeys(discarded, reconnectId);
         const event = discardedIds.length ? { ...message, discardedIds } : message;
-        return save(event, true) ? { ...event, restoreWriterId: writerId() } : event;
+        return save(event) ? { ...event, restoreWriterId: writerId() } : event;
     };
 };

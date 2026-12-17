@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- [Bug] A reload during restore retries the saved chat with the latest custom context, authentication, disconnect and header state, including after pre-chat or outside operating hours. Error cleanup cancels a pending button or pre-chat restore. The widget checks the supplied store for a reset or replacement before it writes. The default browser cache keeps the original key and retains discard markers across overlapping updates. (AB#6872689)
+- [Bug] A reload during restore retries the saved chat with the latest custom context, authentication, disconnect and header state, including after pre-chat or outside operating hours. Error cleanup cancels a pending restore. The widget checks the supplied store for a reset or replacement before it writes. The default browser cache keeps the original key and retains discard markers across overlapping updates. (AB#6872689)
 
 ## [2.0.2] - 2026-12-16
 

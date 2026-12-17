@@ -335,6 +335,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             if (reconnectDiscarded && !persistentChatEnabled) {
                 try {
                     replacementContext = await facadeChatSDK.getCurrentLiveChatContext();
+                    if (restore?.cancelled) {
+                        return false;
+                    }
                     flushSync(() => dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: replacementContext }));
                 } catch (error) {
                     TelemetryHelper.logSDKEvent(LogLevel.WARN, {
@@ -390,6 +393,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         if (!persistentChatEnabled && isUndefinedOrEmpty(replacementContext)) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const liveChatContext: any = await facadeChatSDK?.getCurrentLiveChatContext();
+            if (cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+                return false;
+            }
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: liveChatContext });
         }

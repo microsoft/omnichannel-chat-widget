@@ -19,6 +19,7 @@ import { IReconnectChatOptionalParams } from "../../reconnectchatpanestateful/in
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
+import { cachedChatRestores } from "./cachedChatRestore";
 import { executeReducer } from "../../../contexts/createReducer";
 import { handleStartChatError } from "./startChatErrorHandler";
 
@@ -29,6 +30,9 @@ const handleChatReconnect = async (facadeChatSDK: FacadeChatSDK, props: ILiveCha
     const isAuthenticatedChat = (props.chatConfig?.LiveChatConfigAuthSettings as any)?.msdyn_javascriptclientfunction ? true : false;
     // Get chat reconnect context
     const reconnectChatContext: IReconnectChatContext = await getChatReconnectContext(facadeChatSDK, props.chatConfig as ChatConfig, props, isAuthenticatedChat, dispatch) ?? {} as IReconnectChatContext;
+    if (cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+        return false;
+    }
 
     // Redirect if enabled
     if (reconnectChatContext?.redirectURL) {

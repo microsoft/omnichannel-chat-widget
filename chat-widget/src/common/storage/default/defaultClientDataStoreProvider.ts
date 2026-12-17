@@ -83,7 +83,7 @@ const reconcile = (base: ChatSnapshot, checkpoint: ChatSnapshot, now: number): C
 });
 
 interface DefaultClientDataStore extends IContextDataStore {
-    setData: (key: string, data: unknown, chat?: { ids: string[]; discardedIds?: string[]; direct: boolean }) => boolean;
+    setData: (key: string, data: unknown, chat?: { ids: string[]; discardedIds?: string[] }) => boolean;
 }
 
 export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: StorageType = StorageType.localStorage): DefaultClientDataStore => {
@@ -159,7 +159,6 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                                 const merged = JSON.stringify(reconcile(value, other, now));
                                 if (merged !== strItem) {
                                     storage.setItem(key, merged);
-                                    strItem = merged;
                                 }
                                 if (merged !== raw) {
                                     storage.setItem(checkpointKey, merged);
@@ -167,7 +166,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             }
                         }
                     }
-                    return !chat?.direct || storage.getItem(key) === strItem;
+                    // A newer write after setItem succeeds must not trigger a retry of this event.
+                    return true;
                 }
             } catch (error) {
                 TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {

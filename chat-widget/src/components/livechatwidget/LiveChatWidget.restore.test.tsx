@@ -299,6 +299,37 @@ describe("cached chat restore on reload", () => {
         expect(cleared).toEqual([[false, undefined, undefined], [false, undefined, undefined]]);
     });
 
+    it.each(["reload", "reconnect", "replacement", "replacement context"])("cancels a pending %s on RaiseErrorEvent", async phase => {
+        const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext, {
+            signedOut: phase.startsWith("replacement"), autoReconnect: phase === "reconnect", widgetId: `cancel-${phase}`
+        });
+        const context = phase === "reload" ? liveChatContext : { requestId: "new", chatToken: { chatId: "new-chat" } };
+        let finish!: () => void;
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.createChatAdapter.mockResolvedValue({});
+        sdk.getChatToken.mockResolvedValue(context.chatToken);
+        sdk.getCurrentLiveChatContext.mockResolvedValue(context);
+        if (phase === "reconnect") {
+            sdk.getChatReconnectContext.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ reconnectId: "late" }); }));
+        } else if (phase === "replacement context") {
+            sdk.startChat.mockResolvedValueOnce(undefined);
+            sdk.getCurrentLiveChatContext.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(context); }));
+        } else {
+            sdk.startChat.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+        }
+        render(<LiveChatWidget {...props} />);
+        const pending = phase === "reconnect" ? sdk.getChatReconnectContext :
+            phase === "replacement context" ? sdk.getCurrentLiveChatContext : sdk.startChat;
+        await waitFor(() => expect(pending).toHaveBeenCalled());
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.RaiseErrorEvent }));
+        await act(async () => { finish(); });
+        expect(read().appStates.conversationState).toBe(ConversationState.Closed);
+        expect(read().appStates.reconnectId).toBeUndefined();
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        expect(read().domainStates.chatToken).toBeUndefined();
+        expect(sdk.createChatAdapter).not.toHaveBeenCalled();
+    });
+
     it.each([LiveWorkItemState.Closed, LiveWorkItemState.WrapUp])("keeps a visibility disconnect during and after a late restore (%s)", async status => {
         const { sdk, props, key, read } = setup(false, ConversationState.Closed, undefined, { widgetId: `visibility-${status}` });
         const widget = render(<LiveChatWidget {...props} />);
@@ -505,6 +536,24 @@ describe("cached chat restore on reload", () => {
         BroadcastService.getAnyMessage().next(latest);
         expect(parentPost).toHaveBeenCalledTimes(1);
         expect(parentPost).toHaveBeenCalledWith({ key, data: JSON.stringify(replacement), type: "localStorage" }, "*");
+    });
+
+    it("does not retry a successful write after a newer update wins before broadcast", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "late-echo" });
+        const first = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const second = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const prior = read();
+        const updated = read();
+        updated.appStates.isMinimized = true;
+        const write = Storage.prototype.setItem;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(function (this: Storage, name, value) {
+            write.call(this, name, value);
+            second({ eventName: key, payload: updated });
+        });
+        const event = first({ eventName: key, payload: prior });
+        expect(read().appStates.isMinimized).toBe(true);
+        BroadcastService.getAnyMessage().next(event);
+        expect(read().appStates.isMinimized).toBe(true);
     });
 
     it("retries a failed restore write when the broadcast reaches storage", () => {
