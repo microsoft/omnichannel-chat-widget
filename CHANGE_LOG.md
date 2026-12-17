@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- [Bug] If the page reloads while the widget restores a saved chat, the widget retries the same chat, even outside operating hours. (AB#6872689)
+- [Bug] A reload during restore retries the saved chat, even outside operating hours. After sign-out, only the replacement chat can resume. (AB#6872689)
 
 ## [2.0.2] - 2026-12-16
 

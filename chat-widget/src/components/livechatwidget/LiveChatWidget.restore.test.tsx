@@ -2,7 +2,7 @@ import React from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
-import { E2VVOptions, LiveWorkItemState } from "../../common/Constants";
+import { E2VVOptions, LiveWorkItemState, StorageType } from "../../common/Constants";
 import { BroadcastEvent } from "../../common/telemetry/TelemetryConstants";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
 import { getWidgetCacheIdfromProps } from "../../common/utils";
@@ -21,7 +21,8 @@ jest.mock("../../firstresponselatency/FirstMessageTrackerFromBot");
 const liveChatContext = { requestId: "saved", chatToken: { chatId: "chat" } };
 
 function setup(outsideOperatingHours: boolean, conversationState: ConversationState, context?: typeof liveChatContext,
-    { popoutReconnectId, autoReconnect = false, signedOut = false }: { popoutReconnectId?: string; autoReconnect?: boolean; signedOut?: boolean } = {}) {
+    { popoutReconnectId, autoReconnect = false, signedOut = false, useSessionStorage = false }:
+    { popoutReconnectId?: string; autoReconnect?: boolean; signedOut?: boolean; useSessionStorage?: boolean } = {}) {
     const config = { orgId: "org", orgUrl: "https://org.example", widgetId: "widget" };
     const sdk = Object.assign(new OmnichannelChatSDK(config), {
         omnichannelConfig: config,
@@ -35,6 +36,7 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
     });
     const props = {
         chatSDK: sdk,
+        useSessionStorage,
         getAuthToken: async () => null,
         chatConfig: {
             ChatWidgetLanguage: {}, DataMaskingInfo: {}, LiveChatConfigAuthSettings: signedOut ? { msdyn_javascriptclientfunction: "getAuthToken" } : {},
@@ -57,16 +59,17 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
     saved.appStates.isUserAuthenticated = signedOut;
     saved.domainStates.liveChatContext = context;
     saved.appStates.unreadMessageCount = 3;
-    defaultClientDataStoreProvider(30).setData(key, JSON.stringify(saved));
+    defaultClientDataStoreProvider(30, useSessionStorage ? StorageType.sessionStorage : StorageType.localStorage).setData(key, JSON.stringify(saved));
     // Deliver broadcasts synchronously through the normal storage subscription.
-    jest.spyOn(BroadcastService, "postMessage").mockImplementation(message => BroadcastService.getAnyMessage().next(message));
-    return { sdk, props, read: () => getLiveChatWidgetContextInitialState(props) };
+    const post = jest.spyOn(BroadcastService, "postMessage").mockImplementation(message => BroadcastService.getAnyMessage().next(message));
+    return { sdk, props, key, post, read: () => getLiveChatWidgetContextInitialState(props) };
 }
 
 describe("cached chat restore on reload", () => {
     afterEach(() => {
         jest.restoreAllMocks();
         localStorage.clear();
+        sessionStorage.clear();
     });
 
     it.each([
@@ -115,6 +118,76 @@ describe("cached chat restore on reload", () => {
         });
         expect(read().domainStates.customContext).toEqual(customContext);
         expect(read().appStates).toMatchObject({ conversationState: ConversationState.Active, isMinimized: true });
+    });
+
+    it("keeps a pending restore update in session storage and accepts another tab's update", async () => {
+        const { sdk, props, key, post, read } = setup(false, ConversationState.Active, liveChatContext, { useSessionStorage: true });
+        sdk.getConversationDetails.mockReturnValue(new Promise(() => undefined));
+        post.mockImplementation(() => undefined);
+        render(<LiveChatWidget {...props} />);
+        const messages = BroadcastService.getAnyMessage();
+        act(() => messages.next({ eventName: BroadcastEvent.SetCustomContext, payload: { topic: "local" } }));
+        expect(read().domainStates.customContext).toEqual({ topic: "local" });
+        expect(localStorage.getItem(key)).toBeNull();
+        const other = read();
+        other.domainStates.customContext = { topic: "other" };
+        const update = { eventName: key, payload: other, restoreWriterId: "other-tab" };
+        act(() => messages.next(update));
+        expect(read().domainStates.customContext).toEqual({ topic: "other" });
+    });
+
+    it.each([false, true])("invalidates the saved chat before the SDK starts a fresh chat on sign-out (legacyRoot: %s)", async legacyRoot => {
+        const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext, { signedOut: true });
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        let atStart: ReturnType<typeof read> | undefined;
+        let atAdapter: ReturnType<typeof read> | undefined;
+        const replacement = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        sdk.getCurrentLiveChatContext.mockResolvedValue(replacement);
+        sdk.startChat.mockImplementationOnce(() => {
+            atStart = read();
+            return Promise.resolve();
+        });
+        sdk.createChatAdapter.mockImplementationOnce(() => {
+            atAdapter = read();
+            return new Promise(() => undefined);
+        });
+        await act(async () => { render(<LiveChatWidget {...props} />, { legacyRoot }); });
+        expect(atStart?.appStates.isUserAuthenticated).toBe(false);
+        expect(atStart?.domainStates.liveChatContext).toBeUndefined();
+        expect(atAdapter?.domainStates.liveChatContext).toEqual(replacement);
+        expect(atAdapter?.appStates.conversationState).toBe(ConversationState.Active);
+    });
+
+    it.each(["reset", "replacement"])("reloads before the sign-out %s broadcast reaches storage", async phase => {
+        const { sdk, props, key, post, read } = setup(false, ConversationState.Active, liveChatContext, { signedOut: true });
+        const replacement = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getCurrentLiveChatContext.mockResolvedValue(replacement);
+        if (phase === "replacement") {
+            sdk.startChat.mockResolvedValueOnce(undefined);
+        }
+        post.mockImplementation(message => {
+            if (message.eventName !== key) {
+                BroadcastService.getAnyMessage().next(message);
+            }
+        });
+        const first = render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(phase === "reset" ? sdk.startChat : sdk.createChatAdapter).toHaveBeenCalled());
+        const messages = post.mock.calls.map(([message]) => message).filter(message => message.eventName === key);
+        expect(messages.length).toBeGreaterThan(1);
+        // A queued snapshot of the signed-in chat can arrive just before unload.
+        act(() => BroadcastService.getAnyMessage().next(messages[0]));
+        first.unmount();
+        expect(read().appStates.isUserAuthenticated).toBe(false);
+        expect(read().domainStates.liveChatContext).toEqual(phase === "reset" ? undefined : replacement);
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        if (phase === "reset") {
+            expect(sdk.getConversationDetails).toHaveBeenCalledTimes(1);
+            expect(sdk.startChat).toHaveBeenCalledTimes(1);
+        } else {
+            expect(sdk.getConversationDetails).toHaveBeenNthCalledWith(2, { liveChatContext: replacement });
+            expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: replacement }));
+        }
     });
 
     it.each([undefined, "previous"])("retries only the replacement chat after sign-out during restore (%#)", async popoutReconnectId => {

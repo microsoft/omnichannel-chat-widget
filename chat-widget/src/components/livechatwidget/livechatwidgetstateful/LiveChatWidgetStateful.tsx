@@ -3,7 +3,7 @@ import { BroadcastService, BroadcastServiceInitialize, decodeComponentString } f
 import { Components, StyleOptions } from "botframework-webchat";
 import { ConfirmationState, Constants, ConversationEndEntity, E2VVOptions, LiveWorkItemState, PrepareEndChatDescriptionConstants, StorageType, WidgetLoadCustomErrorString } from "../../../common/Constants";
 import { IStackStyles, Stack } from "@fluentui/react";
-import React, { Dispatch, useEffect, useRef, useState } from "react";
+import React, { Dispatch, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { chatSDKStateCleanUp, endChat, endChatStateCleanUp, prepareEndChat } from "../common/endChat";
 import { checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
@@ -150,6 +150,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const lastLWICheckTimeRef = useRef<number>(0);
     const callInProgress = useRef<boolean>(false);
     const restoringChat = useRef<ILiveChatWidgetContext>();
+    const saveRestore = useRef<ReturnType<typeof registerBroadcastServiceForStorage>>();
+    const pendingRestoreEvent = useRef<ICustomEvent>();
     let optionalParams: StartChatOptionalParams;
     let activeCachedChatExist = false;
 
@@ -228,7 +230,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             const cacheTtlInMins = props?.controlProps?.cacheTtlInMins ?? Constants.CacheTtlInMinutes;
             const storageType = props?.useSessionStorage === true ? StorageType.sessionStorage : StorageType.localStorage;
             DataStoreManager.clientDataStore = defaultClientDataStoreProvider(cacheTtlInMins, storageType);
-            registerBroadcastServiceForStorage(widgetCacheId, cacheTtlInMins, storageType);
+            saveRestore.current = registerBroadcastServiceForStorage(widgetCacheId, cacheTtlInMins, storageType);
         } else {
             DataStoreManager.clientDataStore = props.contextDataStore;
         }
@@ -747,6 +749,35 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         prepareEndChat(props, facadeChatSDK, inMemoryState, dispatch, setAdapter, setWebChatStyles, adapter);
     }, [state?.appStates?.conversationEndedBy]);
 
+    const prepareWidgetStateChange = (): ICustomEvent => {
+        widgetStateEventId = getWidgetCacheIdfromProps(props);
+
+        // Keep the UI loading, but publish the latest restorable state until the adapter is ready.
+        const saved = restoringChat.current;
+        const { appStates, domainStates } = state;
+        const canRestore = saved && appStates.conversationState === ConversationState.Loading &&
+            !appStates.startChatFailed && appStates.conversationEndedBy === ConversationEndEntity.NotSet &&
+            (domainStates.liveChatContext === saved.domainStates.liveChatContext
+                ? !saved.appStates.reconnectId || appStates.reconnectId
+                : !isUndefinedOrEmpty(domainStates.liveChatContext));
+
+        const message = {
+            eventName: widgetStateEventId,
+            payload: {
+                ...state,
+                appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
+            }
+        };
+        return saved && saveRestore.current ? saveRestore.current(message) : message;
+    };
+
+    // Legacy React roots defer passive effects even after flushSync. Save before the next SDK call.
+    useLayoutEffect(() => {
+        if (restoringChat.current && saveRestore.current) {
+            pendingRestoreEvent.current = prepareWidgetStateChange();
+        }
+    }, [state]);
+
     // Publish chat widget state
     useEffect(() => {
         // Only activate these windows events when conversation state is active and chat widget is in popout mode
@@ -767,25 +798,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             };
         }*/
 
-        widgetStateEventId = getWidgetCacheIdfromProps(props);
-
-        // Keep the UI loading, but publish the latest restorable state until the adapter is ready.
-        const saved = restoringChat.current;
-        const { appStates, domainStates } = state;
-        const canRestore = saved && appStates.conversationState === ConversationState.Loading &&
-            !appStates.startChatFailed && appStates.conversationEndedBy === ConversationEndEntity.NotSet &&
-            (domainStates.liveChatContext === saved.domainStates.liveChatContext
-                ? !saved.appStates.reconnectId || appStates.reconnectId
-                : !isUndefinedOrEmpty(domainStates.liveChatContext));
-
-        const chatWidgetStateChangeEvent: ICustomEvent = {
-            eventName: widgetStateEventId,
-            payload: {
-                ...state,
-                appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
-            }
-        };
-        BroadcastService.postMessage(chatWidgetStateChangeEvent);
+        BroadcastService.postMessage(pendingRestoreEvent.current ?? prepareWidgetStateChange());
+        pendingRestoreEvent.current = undefined;
     }, [state]);
 
     // Handle Chat disconnect cases

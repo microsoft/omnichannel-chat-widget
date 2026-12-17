@@ -20,6 +20,7 @@ import { chatSDKStateCleanUp } from "./endChat";
 import { createAdapter } from "./createAdapter";
 import { createOnNewAdapterActivityHandler } from "../../../plugins/newMessageEventHandler";
 import { createTrackingForFirstMessage } from "../../../firstresponselatency/FirstMessageTrackerFromBot";
+import { flushSync } from "react-dom";
 import { isPersistentChatEnabled } from "./liveChatConfigUtils";
 import { isMidAuthEnabled } from "./authHelper";
 import { setPostChatContextAndLoadSurvey } from "./setPostChatContextAndLoadSurvey";
@@ -298,11 +299,14 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             if (startChatOptionalParams.wasAuthenticated && (params?.liveChatContext || params?.reconnectId)) {
                 await facadeChatSDK.startChat(startChatOptionalParams, () => {
                     reconnectDiscarded = true;
-                    dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
-                    dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
-                    dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: undefined });
-                    dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
-                    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+                    // Commit the reset before the SDK starts a different chat.
+                    flushSync(() => {
+                        dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
+                        dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
+                        dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: undefined });
+                        dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
+                        dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+                    });
                 });
             } else {
                 await facadeChatSDK.startChat(startChatOptionalParams);
@@ -313,7 +317,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             if (reconnectDiscarded && !persistentChatEnabled) {
                 try {
                     replacementContext = await facadeChatSDK.getCurrentLiveChatContext();
-                    dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: replacementContext });
+                    flushSync(() => dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: replacementContext }));
                 } catch (error) {
                     TelemetryHelper.logSDKEvent(LogLevel.WARN, {
                         Event: TelemetryEvent.StartChatMethodException,
