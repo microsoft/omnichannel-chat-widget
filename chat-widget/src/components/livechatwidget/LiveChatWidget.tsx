@@ -21,7 +21,7 @@ import { useChatTokenRenewal } from "./common/useChatTokenRenewal";
 export const LiveChatWidget = (props: ILiveChatWidgetProps) => {
 
     const reducer = createReducer();
-    const [state, dispatch]: [ILiveChatWidgetContext, Dispatch<ILiveChatWidgetAction>] = useReducer(reducer, getLiveChatWidgetContextInitialState(props));
+    const [state, dispatch]: [ILiveChatWidgetContext, Dispatch<ILiveChatWidgetAction>] = useReducer(reducer, props, getLiveChatWidgetContextInitialState);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const [adapter, setAdapter]: [any, (adapter: any) => void] = useState(undefined);
 

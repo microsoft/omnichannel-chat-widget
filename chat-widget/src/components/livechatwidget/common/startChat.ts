@@ -253,7 +253,8 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     try {
         if (persistedState?.appStates?.conversationState === ConversationState.Active && params?.liveChatContext) {
             cachedChatRestores.set(facadeChatSDK, { saved: persistedState, fromAnotherTab: true });
-            dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
+            // A synchronous auth reset can otherwise commit before the pending Loading transition.
+            flushSync(() => dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading }));
         }
 
         // Clear disconnect state on start chat
@@ -373,7 +374,8 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         }
 
         if (persistedState && !reconnectDiscarded) {
-            dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: persistedState });
+            const restoredState = cachedChatRestores.get(facadeChatSDK)?.saved ?? persistedState;
+            dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: restoredState });
             logWidgetLoadComplete(WidgetLoadTelemetryMessage.PersistedStateRetrievedMessage);
             // Set post chat context in state, load in background to do not block the load
             setPostChatContextAndLoadSurvey(facadeChatSDK, dispatch, true);

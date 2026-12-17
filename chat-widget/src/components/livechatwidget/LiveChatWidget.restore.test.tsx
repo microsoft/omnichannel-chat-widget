@@ -18,6 +18,8 @@ jest.mock("@microsoft/omnichannel-chat-components", () => Object.create(jest.req
 }));
 jest.mock("botframework-webchat", () => ({ Components: { Composer: ({ children }: React.PropsWithChildren) => children } }));
 jest.mock("./common/initWebChatComposer", () => ({ initWebChatComposer: jest.fn() }));
+jest.mock("./common/ChatAdapterShim", () => ({ ChatAdapterShim: class { chatAdapter = {}; addSubscriber = jest.fn(); } }));
+jest.mock("./common/setPostChatContextAndLoadSurvey", () => ({ setPostChatContextAndLoadSurvey: jest.fn() }));
 jest.mock("./common/registerTelemetryLoggers", () => ({ registerTelemetryLoggers: jest.fn() }));
 jest.mock("./common/createInternetConnectionChangeHandler", () => ({ createInternetConnectionChangeHandler: jest.fn() }));
 jest.mock("../../common/telemetry/TelemetryHelper");
@@ -26,9 +28,9 @@ jest.mock("../../firstresponselatency/FirstMessageTrackerFromBot");
 const liveChatContext = { requestId: "saved", chatToken: { chatId: "chat" } };
 
 function setup(outsideOperatingHours: boolean, conversationState: ConversationState, context?: typeof liveChatContext,
-    { popoutReconnectId, autoReconnect = false, signedOut = false, useSessionStorage = false }:
-    { popoutReconnectId?: string; autoReconnect?: boolean; signedOut?: boolean; useSessionStorage?: boolean } = {}) {
-    const config = { orgId: "org", orgUrl: "https://org.example", widgetId: "widget" };
+    { popoutReconnectId, autoReconnect = false, signedOut = false, useSessionStorage = false, widgetId = "widget" }:
+    { popoutReconnectId?: string; autoReconnect?: boolean; signedOut?: boolean; useSessionStorage?: boolean; widgetId?: string } = {}) {
+    const config = { orgId: "org", orgUrl: "https://org.example", widgetId };
     const sdk = Object.assign(new OmnichannelChatSDK(config), {
         omnichannelConfig: config,
         getConversationDetails: jest.fn(),
@@ -36,6 +38,7 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
         getPreChatSurvey: jest.fn(),
         startChat: jest.fn(() => new Promise<void>(() => undefined)),
         getCurrentLiveChatContext: jest.fn(),
+        getChatToken: jest.fn(),
         createChatAdapter: jest.fn(() => new Promise(() => undefined)),
         onNewMessage: jest.fn(),
         onAgentEndSession: jest.fn()
@@ -183,6 +186,115 @@ describe("cached chat restore on reload", () => {
         widget.unmount();
         expect(read().appStates.conversationState).toBe(ConversationState.Active);
         expect(read().domainStates.liveChatContext).toEqual(expected);
+    });
+
+    it.each(["button", "prechat"])("keeps updates during %s restore and after adapter setup", async entry => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Closed);
+        const widget = render(<LiveChatWidget {...props} />);
+        if (entry === "prechat") {
+            sdk.getPreChatSurvey.mockResolvedValue(JSON.stringify({ type: "AdaptiveCard", body: [] }));
+            fireEvent.click(widget.getByText("Start"));
+            await widget.findByText("Submit");
+        }
+        const saved = read();
+        saved.appStates.conversationState = ConversationState.Active;
+        saved.appStates.isMinimized = false;
+        saved.domainStates.customContext = { topic: "previous" };
+        saved.domainStates.liveChatContext = liveChatContext;
+        defaultClientDataStoreProvider(30).setData(key, JSON.stringify(saved));
+        let finishAdapter!: () => void;
+        sdk.startChat.mockResolvedValueOnce(undefined);
+        sdk.createChatAdapter.mockReturnValueOnce(new Promise<void>(resolve => { finishAdapter = resolve; }));
+        fireEvent.click(widget.getByText(entry === "button" ? "Start" : "Submit"));
+        await waitFor(() => expect(sdk.createChatAdapter).toHaveBeenCalled());
+        const customContext = { topic: "updated" };
+        act(() => {
+            BroadcastService.postMessage({ eventName: BroadcastEvent.SetCustomContext, payload: customContext });
+            BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } });
+        });
+        const pending = read();
+        await act(async () => { finishAdapter(); });
+        expect(sdk.getChatToken).toHaveBeenCalled();
+        for (const snapshot of [pending, read()]) {
+            expect(snapshot.appStates).toMatchObject({ conversationState: ConversationState.Active, isMinimized: true });
+            expect(snapshot.domainStates).toMatchObject({ liveChatContext, customContext });
+        }
+    });
+
+    it("writes sign-out and replacement to the supplied store before SDK calls without broadcast delivery", async () => {
+        const { sdk, props, key, read, post } = setup(false, ConversationState.Closed, undefined, { signedOut: true });
+        const saved = read();
+        saved.appStates.conversationState = ConversationState.Active;
+        saved.appStates.isUserAuthenticated = true;
+        saved.domainStates.liveChatContext = liveChatContext;
+        const cache = new Map<string, string>();
+        const contextDataStore = {
+            getData: (id: string) => cache.get(id),
+            setData: (id: string, value: string) => cache.set(id, value),
+            removeData: (id: string) => cache.delete(id)
+        };
+        post.mockImplementation(() => undefined);
+        const widget = render(<LiveChatWidget {...props} contextDataStore={contextDataStore} />);
+        cache.set(key, JSON.stringify(saved));
+        const replacement = { requestId: "replacement", chatToken: { chatId: "replacement-chat" } };
+        const stored = () => JSON.parse(cache.get(key) ?? "null");
+        let atStart: ReturnType<typeof read> | undefined;
+        let atAdapter: ReturnType<typeof read> | undefined;
+        sdk.startChat.mockImplementationOnce(() => {
+            atStart = stored();
+            return Promise.resolve();
+        });
+        sdk.getCurrentLiveChatContext.mockResolvedValue(replacement);
+        sdk.createChatAdapter.mockImplementationOnce(() => {
+            atAdapter = stored();
+            return new Promise(() => undefined);
+        });
+        fireEvent.click(widget.getByText("Start"));
+        await waitFor(() => expect(sdk.createChatAdapter).toHaveBeenCalled());
+        expect(atStart?.domainStates.liveChatContext).toBeUndefined();
+        expect(atStart?.appStates.isUserAuthenticated).toBe(false);
+        expect(atAdapter?.domainStates.liveChatContext).toEqual(replacement);
+        expect(atAdapter?.appStates.conversationState).toBe(ConversationState.Active);
+    });
+
+    it("uses the host snapshot on reload instead of copying a different browser chat into the host store", async () => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "host-only" });
+        const host = read();
+        host.domainStates.liveChatContext = { requestId: "host", chatToken: { chatId: "host-chat" } };
+        const contextDataStore = {
+            getData: jest.fn(() => JSON.stringify(host)),
+            setData: jest.fn(),
+            removeData: jest.fn()
+        };
+        sdk.getConversationDetails.mockReturnValue(new Promise(() => undefined));
+        render(<LiveChatWidget {...props} contextDataStore={contextDataStore} />);
+        await waitFor(() => expect(sdk.getConversationDetails).toHaveBeenCalled());
+        expect(sdk.getConversationDetails).toHaveBeenCalledWith({ liveChatContext: host.domainStates.liveChatContext });
+        expect(contextDataStore.setData).toHaveBeenCalledWith(key, expect.any(String));
+        expect(read().domainStates.liveChatContext).toEqual(liveChatContext);
+    });
+
+    it("rejects both previous chats after successive sign-outs and expires each marker separately", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext);
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const now = Date.now();
+        const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+        const original = read();
+        const second = read();
+        const current = read();
+        second.domainStates.liveChatContext = { requestId: "second" };
+        current.domainStates.liveChatContext = { requestId: "current" };
+        save({ eventName: key, payload: second }, original);
+        clock.mockReturnValue(now + 60000);
+        save({ eventName: key, payload: current }, second);
+        const deliver = (payload: typeof original) => BroadcastService.getAnyMessage().next({ eventName: key, payload });
+        deliver(original);
+        deliver(second);
+        expect(read().domainStates.liveChatContext).toEqual(current.domainStates.liveChatContext);
+        clock.mockReturnValue(now + 30 * 60000 + 1);
+        deliver(original);
+        deliver(second);
+        expect(read().domainStates.liveChatContext).toEqual(original.domainStates.liveChatContext);
     });
 
     it("ignores an open tab's untagged signed-out chat across reset and replacement delivery", async () => {

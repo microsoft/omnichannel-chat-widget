@@ -27,7 +27,7 @@ export const isCookieAllowed = () => {
 
 interface ChatSnapshot {
     chatId?: string;
-    discardedId?: string;
+    discardedIds?: Record<string, number>;
     expiry: number;
 }
 
@@ -56,13 +56,22 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const current = cached && cached.expiry >= now ? cached : undefined;
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
                 const delayedReset = chat?.discardedId && !chat.direct && !chat.id && current?.chatId && current.chatId !== chat.discardedId;
-                if ((current?.discardedId && current.discardedId === chat?.id) || delayedReset) {
+                const discardedIds = { ...current?.discardedIds };
+                for (const id of Object.keys(discardedIds)) {
+                    if (discardedIds[id] < now) {
+                        delete discardedIds[id];
+                    }
+                }
+                if ((chat?.id && discardedIds[chat.id]) || delayedReset) {
                     return false;
+                }
+                if (chat?.discardedId) {
+                    discardedIds[chat.discardedId] ??= now + ttlInMs;
                 }
                 const snapshot = {
                     expiry: now + ttlInMs,
                     chatId: chat?.id,
-                    discardedId: chat?.discardedId ?? current?.discardedId
+                    discardedIds: Object.keys(discardedIds).length ? discardedIds : undefined
                 };
                 if (!storage) {
                     const type = storageType === StorageType.localStorage ? "localStorage" : "sessionStorage";

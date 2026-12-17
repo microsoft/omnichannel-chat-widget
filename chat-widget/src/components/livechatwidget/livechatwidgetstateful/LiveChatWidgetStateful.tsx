@@ -233,7 +233,20 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             DataStoreManager.clientDataStore = defaultClientDataStoreProvider(cacheTtlInMins, storageType);
             saveRestore.current = registerBroadcastServiceForStorage(widgetCacheId, cacheTtlInMins, storageType);
         } else {
-            DataStoreManager.clientDataStore = props.contextDataStore;
+            const store = props.contextDataStore;
+            DataStoreManager.clientDataStore = store;
+            saveRestore.current = message => {
+                try {
+                    store.setData(widgetCacheId, JSON.stringify(message.payload));
+                } catch (error) {
+                    TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
+                        Event: TelemetryEvent.ClientDataStoreProviderFailed,
+                        Description: "Unable to save the restore state in the supplied store.",
+                        ExceptionDetails: error
+                    });
+                }
+                return message;
+            };
         }
     };
 
@@ -307,6 +320,11 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 Event: TelemetryEvent.CustomContextReceived,
                 Description: "CustomContext received."
             });
+            const restore = cachedChatRestores.get(facadeChatSDK);
+            if (restore?.fromAnotherTab && !restore.discarded) {
+                const { saved } = restore;
+                restore.saved = { ...saved, domainStates: { ...saved.domainStates, customContext: msg.payload } };
+            }
             dispatch({ type: LiveChatWidgetActionType.SET_CUSTOM_CONTEXT, payload: msg?.payload });
         });
 
@@ -390,6 +408,11 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
          * the event is expected to be emitted from scripting layer.
          */
         BroadcastService.getMessageByEventName(BroadcastEvent.SyncMinimize).subscribe((msg: ICustomEvent) => {
+            const restore = cachedChatRestores.get(facadeChatSDK);
+            if (restore?.fromAnotherTab && !restore.discarded) {
+                const { saved } = restore;
+                restore.saved = { ...saved, appStates: { ...saved.appStates, isMinimized: msg.payload?.minimized } };
+            }
             dispatch({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: msg?.payload?.minimized });
         });
 

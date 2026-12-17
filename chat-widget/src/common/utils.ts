@@ -388,12 +388,11 @@ export const getWidgetEndChatEventName = (orgId: string, widgetId: string, widge
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const getStateFromCache = (widgetCacheId: string): any => {
+export const getStateFromCache = (widgetCacheId: string, store = DataStoreManager.clientDataStore): any => {
     // Getting updated state from cache
     try {
-        if (DataStoreManager.clientDataStore) {
-            const widgetStateEventName = widgetCacheId;
-            const widgetStateFromCache = DataStoreManager.clientDataStore?.getData(widgetStateEventName);
+        if (store) {
+            const widgetStateFromCache = store.getData(widgetCacheId);
             const persistedState = widgetStateFromCache ? JSON.parse(widgetStateFromCache) : undefined;
             return persistedState;
         } else {
