@@ -556,6 +556,26 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates.isMinimized).toBe(true);
     });
 
+    it("does not replay a committed chat over a newer update after a checkpoint quota failure", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "checkpoint-quota" });
+        const first = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const prior = read();
+        prior.appStates.isMinimized = false;
+        const write = Storage.prototype.setItem;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(write).mockImplementationOnce(() => {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        });
+        const delayed = first({ eventName: key, payload: prior });
+        expect(read().appStates.isMinimized).toBe(false);
+        const newer = read();
+        newer.appStates.isMinimized = true;
+        other({ eventName: key, payload: newer });
+        expect(read().appStates.isMinimized).toBe(true);
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(read().appStates.isMinimized).toBe(true);
+    });
+
     it("retries a failed restore write when the broadcast reaches storage", () => {
         const key = "quota-restore";
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);

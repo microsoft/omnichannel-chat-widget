@@ -100,6 +100,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
 
     const dataStoreProvider: DefaultClientDataStore = {
         setData: (key, data, chat) => {
+            let committed = false;
             try {
                 const storage = isCookieAllowed() ? (storageType === StorageType.localStorage ? localStorage : sessionStorage) : undefined;
                 const hostKey = `${storageType}:${key}`;
@@ -148,21 +149,21 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     };
                     const strItem = JSON.stringify(value);
                     storage.setItem(key, strItem);
+                    // Retrying a committed event after a checkpoint failure can undo a later update.
+                    committed = true;
                     if (shared) {
                         storage.setItem(`${key}:checkpoint:${newGuid()}`, strItem);
                         keys.forEach(name => storage.removeItem(name));
                     }
-                    // A newer write after setItem succeeds must not trigger a retry of this event.
-                    return true;
                 }
             } catch (error) {
                 TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
                     Event: TelemetryEvent.ClientDataStoreProviderFailed,
                     ExceptionDetails: error,
-                    Description: "Unable to store data in the client cache."
+                    Description: committed ? "Unable to update the chat cache checkpoints." : "Unable to store data in the client cache."
                 });
             }
-            return false;
+            return committed;
         },
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         getData: (key: any) => {
