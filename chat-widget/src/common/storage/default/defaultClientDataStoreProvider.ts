@@ -7,6 +7,7 @@ import { StorageType } from "../../Constants";
 import { TelemetryHelper } from "../../telemetry/TelemetryHelper";
 import { chatKeys } from "./chatKeys";
 import { inMemoryDataStore } from "./defaultInMemoryDataStore";
+import { newGuid } from "../../utils";
 
 export const isCookieAllowed = () => {
     try {
@@ -55,32 +56,40 @@ const mergeDiscards = (now: number, ...snapshots: (ChatSnapshot | undefined)[]) 
     return merged;
 };
 
-// The base key stays readable by older bundles. While discards are live, keep one
-// complete checkpoint so a concurrent writer cannot publish a stale reset over a replacement.
-const latestSnapshot = (base: ChatSnapshot | undefined, checkpoint: ChatSnapshot | undefined, now: number) => {
-    if (!base || !checkpoint) {
-        return base;
-    }
-    if (base.revision === undefined) {
-        // A legacy bundle wrote the original { data, expiry } envelope.
-        const ids = typeof base.data === "string" ? chatKeys(JSON.parse(base.data)) : [];
-        return ids.some(id => (checkpoint.discardedIds?.[id] ?? 0) >= now)
-            ? checkpoint : { ...checkpoint, ...base, ids };
-    }
-    if (base.revision !== checkpoint.revision) {
-        return base.revision > (checkpoint.revision ?? 0) ? base : checkpoint;
-    }
-    // Concurrent updates can start from the same revision. A discard wins over
-    // the discarded chat, but not over a different chat.
-    const discarded = base.ids?.some(id => (checkpoint.discardedIds?.[id] ?? 0) >= now);
-    const replacement = !base.ids?.length && checkpoint.ids?.some(id => !base.discardedIds?.[id]);
-    return discarded || replacement ? checkpoint : base;
+const checkpointKeys = (storage: Storage, key: string) => {
+    const prefix = `${key}:checkpoint:`;
+    return Object.keys(storage).filter(name => name.startsWith(prefix));
 };
 
-const reconcile = (base: ChatSnapshot, checkpoint: ChatSnapshot, now: number): ChatSnapshot => ({
-    ...(latestSnapshot(base, checkpoint, now) ?? base),
-    discardedIds: mergeDiscards(now, base, checkpoint)
-});
+// A shared checkpoint can itself be overwritten between a read and a repair write.
+// Each write publishes an immutable snapshot. Only its observed predecessors can be retired.
+const readSharedChat = (storage: Storage, key: string, now: number) => {
+    const keys = checkpointKeys(storage, key);
+    const snapshots = keys.map(name => readSnapshot(storage, name));
+    const base = readSnapshot(storage, key);
+    if (!keys.length) {
+        return { keys, cached: base };
+    }
+    const discardedIds = mergeDiscards(now, base, ...snapshots);
+    let latest: ChatSnapshot | undefined;
+    for (const snapshot of [base, ...snapshots]) {
+        if (snapshot?.revision === undefined || snapshot.ids?.some(id => discardedIds[id])) {
+            continue;
+        }
+        if (!latest || snapshot.revision > (latest.revision ?? 0) ||
+            (snapshot.revision === latest.revision && !latest.ids?.length && snapshot.ids?.length)) {
+            latest = snapshot;
+        }
+    }
+    if (base && base.revision === undefined && typeof base.data === "string") {
+        // Legacy bundles still write the original { data, expiry } envelope.
+        const ids = chatKeys(JSON.parse(base.data));
+        if (!ids.some(id => discardedIds[id])) {
+            latest = { ...base, ids, revision: latest?.revision };
+        }
+    }
+    return { keys, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
+};
 
 interface DefaultClientDataStore extends IContextDataStore {
     setData: (key: string, data: unknown, chat?: { ids: string[]; discardedIds?: string[] }) => boolean;
@@ -96,18 +105,17 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const hostKey = `${storageType}:${key}`;
                 const now = Date.now();
                 const shared = storageType === StorageType.localStorage && !!chat;
-                const checkpointKey = `${key}:checkpoint`;
-                const original = storage && chat ? storage.getItem(key) : null;
-                const base: ChatSnapshot | undefined = original ? JSON.parse(original) : undefined;
-                const checkpoint = shared && storage ? readSnapshot(storage, checkpointKey) : undefined;
-                const cached = storage ? latestSnapshot(base, checkpoint, now) : hostSnapshots.get(hostKey);
+                const { keys, cached } = storage && shared ? readSharedChat(storage, key, now) : {
+                    keys: [],
+                    cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
+                };
                 const current = cached && cached.expiry >= now ? cached : undefined;
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
                 const currentIds = current?.ids ?? (chat?.discardedIds?.length && typeof current?.data === "string"
                     ? chatKeys(JSON.parse(current.data)) : []);
                 const delayedReset = current && chat?.discardedIds?.length && !chat.ids.length && currentIds.length &&
                     !currentIds.some(id => chat.discardedIds?.includes(id));
-                const discardedIds = storage ? mergeDiscards(now, base, checkpoint) : mergeDiscards(now, cached);
+                const discardedIds = mergeDiscards(now, cached);
                 if (chat?.ids.some(id => discardedIds[id])) {
                     return false;
                 }
@@ -132,39 +140,17 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         hostSnapshots.set(hostKey, snapshot);
                     }
                 } else if (key) {
-                    let value: ChatSnapshot = {
+                    const value: ChatSnapshot = {
                         data: delayedReset ? current.data : data,
                         ...snapshot,
                         // A delayed cleanup adds markers, not a new version of the current chat.
                         revision: shared ? (cached?.revision ?? 0) + (delayedReset ? 0 : 1) : undefined
                     };
-                    let strItem = JSON.stringify(value);
-                    if (shared && snapshot.discardedIds) {
-                        storage.setItem(checkpointKey, strItem);
-                        const latest = storage.getItem(key);
-                        if (latest && latest !== original) {
-                            value = reconcile(JSON.parse(latest), value, now);
-                            strItem = JSON.stringify(value);
-                            storage.setItem(checkpointKey, strItem);
-                        }
-                    }
+                    const strItem = JSON.stringify(value);
                     storage.setItem(key, strItem);
                     if (shared) {
-                        const raw = storage.getItem(checkpointKey);
-                        if (raw && raw !== strItem) {
-                            const other: ChatSnapshot = JSON.parse(raw);
-                            if (!snapshot.discardedIds && !Object.keys(mergeDiscards(now, other)).length) {
-                                storage.removeItem(checkpointKey);
-                            } else {
-                                const merged = JSON.stringify(reconcile(value, other, now));
-                                if (merged !== strItem) {
-                                    storage.setItem(key, merged);
-                                }
-                                if (merged !== raw) {
-                                    storage.setItem(checkpointKey, merged);
-                                }
-                            }
-                        }
+                        storage.setItem(`${key}:checkpoint:${newGuid()}`, strItem);
+                        keys.forEach(name => storage.removeItem(name));
                     }
                     // A newer write after setItem succeeds must not trigger a retry of this event.
                     return true;
@@ -183,14 +169,13 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             if (isCookieAllowed()) {
                 const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
                 const now = Date.now();
-                const base = readSnapshot(storage, key);
-                const checkpoint = storageType === StorageType.localStorage ? readSnapshot(storage, `${key}:checkpoint`) : undefined;
-                const itemInJson = latestSnapshot(base, checkpoint, now);
+                const { keys, cached: itemInJson } = storageType === StorageType.localStorage
+                    ? readSharedChat(storage, key, now) : { keys: [], cached: readSnapshot(storage, key) };
                 if (itemInJson) {
                     if (now > itemInJson.expiry) {
-                        if (!Object.keys(mergeDiscards(now, base, checkpoint)).length) {
+                        if (!Object.keys(mergeDiscards(now, itemInJson)).length) {
                             storage.removeItem(key);
-                            storage.removeItem(`${key}:checkpoint`);
+                            keys.forEach(name => storage.removeItem(name));
                         }
                         return null;
                     }
@@ -207,8 +192,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             if (isCookieAllowed()) {
                 if (key) {
                     const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
+                    const keys = storageType === StorageType.localStorage ? checkpointKeys(storage, key) : [];
                     storage.removeItem(key);
-                    storage.removeItem(`${key}:checkpoint`);
+                    keys.forEach(name => storage.removeItem(name));
                 }
             } else {
                 // get data from in memory db when cookie is disabled
