@@ -16,6 +16,7 @@ import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
+import { cachedChatRestores } from "./cachedChatRestore";
 import { chatSDKStateCleanUp } from "./endChat";
 import { createAdapter } from "./createAdapter";
 import { createOnNewAdapterActivityHandler } from "../../../plugins/newMessageEventHandler";
@@ -55,13 +56,6 @@ interface IStartChatGuard {
  */
 const prepareStartChatGuards = new WeakMap<object, IStartChatGuard>();
 const initStartChatGuards = new WeakMap<object, IStartChatGuard>();
-
-// A chat can be found at mount, on a later start, or when the pre-chat survey is submitted.
-export const cachedChatRestores = new WeakMap<FacadeChatSDK, {
-    saved: ILiveChatWidgetContext;
-    fromAnotherTab?: boolean;
-    discarded?: boolean;
-}>();
 
 // Fallback owner used only when no FacadeChatSDK instance is available to key on, so the guard
 // degrades to the module wide behaviour instead of disappearing altogether.
@@ -516,10 +510,16 @@ const checkIfConversationStillValid = async (facadeChatSDK: FacadeChatSDK, dispa
         facadeChatSDK.getChatSDK().requestId = requestIdFromCache;
         conversationDetails = await getConversationDetailsCall(facadeChatSDK, liveChatContext);
 
-        if (Object.keys(conversationDetails).length === 0 || isNullOrUndefined(conversationDetails.state) || conversationDetails.state === LiveWorkItemState.Closed || conversationDetails.state === LiveWorkItemState.WrapUp) {
-            onInvalid();
-            dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
-            dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
+        const ended = conversationDetails?.state === LiveWorkItemState.Closed || conversationDetails?.state === LiveWorkItemState.WrapUp;
+        if (Object.keys(conversationDetails).length === 0 || isNullOrUndefined(conversationDetails.state) || ended) {
+            if (ended) {
+                onInvalid();
+            }
+            // Commit cleanup while the restore writer still owns the cache.
+            flushSync(() => {
+                dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
+                dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
+            });
 
             if (currentRequestId) {
                 facadeChatSDK.getChatSDK().requestId = currentRequestId;

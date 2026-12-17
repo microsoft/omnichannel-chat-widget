@@ -1,4 +1,4 @@
-import React, { Dispatch, useEffect, useReducer, useState } from "react";
+import React, { Dispatch, useCallback, useEffect, useReducer, useState } from "react";
 
 import { ChatAdapterStore } from "../../contexts/ChatAdapterStore";
 import { ChatContextStore } from "../../contexts/ChatContextStore";
@@ -16,6 +16,7 @@ import { getWidgetCacheIdfromProps, isNullOrUndefined } from "../../common/utils
 import { isPersistentChatEnabled } from "./common/liveChatConfigUtils";
 import overridePropsOnMockIfApplicable from "./common/overridePropsOnMockIfApplicable";
 import { registerTelemetryLoggers } from "./common/registerTelemetryLoggers";
+import { trackRestoreAction } from "./common/cachedChatRestore";
 import { useChatTokenRenewal } from "./common/useChatTokenRenewal";
 
 export const LiveChatWidget = (props: ILiveChatWidgetProps) => {
@@ -26,6 +27,12 @@ export const LiveChatWidget = (props: ILiveChatWidgetProps) => {
     const [adapter, setAdapter]: [any, (adapter: any) => void] = useState(undefined);
 
     const [facadeChatSDK, setFacadeChatSDK]: [FacadeChatSDK | undefined, (facadeChatSDK: FacadeChatSDK) => void] = useState<FacadeChatSDK | undefined>(undefined);
+    const dispatchWidgetAction = useCallback((action: ILiveChatWidgetAction) => {
+        if (facadeChatSDK) {
+            trackRestoreAction(facadeChatSDK, action);
+        }
+        dispatch(action);
+    }, [facadeChatSDK, dispatch]);
 
     const chatSDK = getMockChatSDKIfApplicable(props.chatSDK, props?.mock);
 
@@ -70,7 +77,7 @@ export const LiveChatWidget = (props: ILiveChatWidgetProps) => {
         <FacadeChatSDKStore.Provider value={[facadeChatSDK, setFacadeChatSDK]}>
             <ChatSDKStore.Provider value={chatSDK}>
                 <ChatAdapterStore.Provider value={[adapter, setAdapter]}>
-                    <ChatContextStore.Provider value={[state, dispatch]}>
+                    <ChatContextStore.Provider value={[state, dispatchWidgetAction]}>
                         <LiveChatWidgetStateful {...props} />
                     </ChatContextStore.Provider>
                 </ChatAdapterStore.Provider>

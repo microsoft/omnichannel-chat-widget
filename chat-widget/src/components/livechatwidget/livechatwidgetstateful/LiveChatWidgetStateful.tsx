@@ -6,7 +6,8 @@ import { IStackStyles, Stack } from "@fluentui/react";
 import React, { Dispatch, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { chatSDKStateCleanUp, endChat, endChatStateCleanUp, prepareEndChat } from "../common/endChat";
-import { cachedChatRestores, checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
+import { checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
+import { cachedChatRestores } from "../common/cachedChatRestore";
 import {
     createTimer,
     getBroadcastChannelName,
@@ -324,11 +325,6 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 Event: TelemetryEvent.CustomContextReceived,
                 Description: "CustomContext received."
             });
-            const restore = cachedChatRestores.get(facadeChatSDK);
-            if (restore?.fromAnotherTab && !restore.discarded) {
-                const { saved } = restore;
-                restore.saved = { ...saved, domainStates: { ...saved.domainStates, customContext: msg.payload } };
-            }
             dispatch({ type: LiveChatWidgetActionType.SET_CUSTOM_CONTEXT, payload: msg?.payload });
         });
 
@@ -412,11 +408,6 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
          * the event is expected to be emitted from scripting layer.
          */
         BroadcastService.getMessageByEventName(BroadcastEvent.SyncMinimize).subscribe((msg: ICustomEvent) => {
-            const restore = cachedChatRestores.get(facadeChatSDK);
-            if (restore?.fromAnotherTab && !restore.discarded) {
-                const { saved } = restore;
-                restore.saved = { ...saved, appStates: { ...saved.appStates, isMinimized: msg.payload?.minimized } };
-            }
             dispatch({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: msg?.payload?.minimized });
         });
 
@@ -797,7 +788,6 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         const message = {
             eventName: widgetStateEventId,
             ...(invalidatedChatId.current && { discardedId: invalidatedChatId.current }),
-            // A late restore has not applied the other tab's state to this widget yet.
             payload: loading && restore?.fromAnotherTab && !restore.discarded ? restore.saved : {
                 ...state,
                 appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates

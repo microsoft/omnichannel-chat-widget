@@ -6,6 +6,7 @@ import type { IContextDataStore } from "../../interfaces/IContextDataStore";
 import { StorageType } from "../../Constants";
 import { TelemetryHelper } from "../../telemetry/TelemetryHelper";
 import { inMemoryDataStore } from "./defaultInMemoryDataStore";
+import { newGuid } from "../../utils";
 
 export const isCookieAllowed = () => {
     try {
@@ -26,6 +27,7 @@ export const isCookieAllowed = () => {
 };
 
 interface ChatSnapshot {
+    data?: unknown;
     chatId?: string;
     discardedIds?: Record<string, number>;
     expiry: number;
@@ -34,16 +36,39 @@ interface ChatSnapshot {
 // A host post is not a confirmed write. Keep only the ordering metadata for its broadcast retry.
 const hostSnapshots = new Map<string, ChatSnapshot>();
 
+// A discard moves the cache to a new slot. A tab already writing to the old slot
+// cannot overwrite the reset or its replacement, even before broadcast delivery.
+const activeSlot = (storage: Storage, key: string) => {
+    const generation = storage.getItem(`${key}:generation`);
+    return generation ? `${key}:${generation}` : key;
+};
+
+const writeSnapshot = (storage: Storage, key: string, slot: string, value: string, rotate: boolean) => {
+    const generation = rotate ? newGuid() : undefined;
+    const target = generation ? `${key}:${generation}` : slot;
+    storage.setItem(target, value);
+    if (activeSlot(storage, key) !== slot) {
+        storage.removeItem(target);
+        return false;
+    }
+    if (generation) {
+        try {
+            storage.setItem(`${key}:generation`, generation);
+        } catch (error) {
+            storage.removeItem(target);
+            throw error;
+        }
+        storage.removeItem(slot);
+    }
+    return storage.getItem(target) === value;
+};
+
 interface DefaultClientDataStore extends IContextDataStore {
     setData: (key: string, data: unknown, chat?: { id?: string; discardedId?: string; direct: boolean }) => boolean;
 }
 
 export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: StorageType = StorageType.localStorage): DefaultClientDataStore => {
-    let ttlInMs = 0;
-
-    if (ttlInMs == 0) {
-        ttlInMs = cacheTtlinMins * 60 * 1000;
-    }
+    const ttlInMs = cacheTtlinMins * 60 * 1000;
 
     const dataStoreProvider: DefaultClientDataStore = {
         setData: (key, data, chat) => {
@@ -51,38 +76,44 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const storage = isCookieAllowed() ? (storageType === StorageType.localStorage ? localStorage : sessionStorage) : undefined;
                 const hostKey = `${storageType}:${key}`;
                 const now = Date.now();
-                const previous = chat && storage?.getItem(key);
-                const cached: ChatSnapshot | undefined = previous ? JSON.parse(previous) : hostSnapshots.get(hostKey);
+                const slot = storage ? activeSlot(storage, key) : key;
+                const previous = chat && storage?.getItem(slot);
+                const cached: ChatSnapshot | undefined = storage ? previous && JSON.parse(previous) : hostSnapshots.get(hostKey);
                 const current = cached && cached.expiry >= now ? cached : undefined;
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
                 const delayedReset = chat?.discardedId && !chat.id && current?.chatId && current.chatId !== chat.discardedId;
-                const discardedIds = { ...current?.discardedIds };
+                const discardedIds = { ...cached?.discardedIds };
                 for (const id of Object.keys(discardedIds)) {
                     if (discardedIds[id] < now) {
                         delete discardedIds[id];
                     }
                 }
-                if ((chat?.id && discardedIds[chat.id]) || delayedReset) {
+                if (chat?.id && discardedIds[chat.id]) {
                     return false;
                 }
-                if (chat?.discardedId) {
-                    discardedIds[chat.discardedId] ??= now + ttlInMs;
+                const newDiscard = chat?.discardedId && !discardedIds[chat.discardedId] ? chat.discardedId : undefined;
+                if (delayedReset && !newDiscard) {
+                    return false;
+                }
+                if (newDiscard) {
+                    discardedIds[newDiscard] = now + ttlInMs;
                 }
                 const snapshot = {
-                    expiry: now + ttlInMs,
-                    chatId: chat?.id,
+                    expiry: delayedReset ? current.expiry : now + ttlInMs,
+                    chatId: delayedReset ? current.chatId : chat?.id,
                     discardedIds: Object.keys(discardedIds).length ? discardedIds : undefined
                 };
                 if (!storage) {
-                    const type = storageType === StorageType.localStorage ? "localStorage" : "sessionStorage";
-                    parent.postMessage({ key, data, type }, "*");
+                    if (!delayedReset) {
+                        const type = storageType === StorageType.localStorage ? "localStorage" : "sessionStorage";
+                        parent.postMessage({ key, data, type }, "*");
+                    }
                     if (chat) {
                         hostSnapshots.set(hostKey, snapshot);
                     }
                 } else if (key) {
-                    const strItem = JSON.stringify({ data, ...snapshot });
-                    storage.setItem(key, strItem);
-                    return !chat?.direct || storage.getItem(key) === strItem;
+                    const strItem = JSON.stringify({ data: delayedReset ? current.data : data, ...snapshot });
+                    return writeSnapshot(storage, key, slot, strItem, !!newDiscard && storageType === StorageType.localStorage);
                 }
             } catch (error) {
                 TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
@@ -96,22 +127,16 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         getData: (key: any) => {
             if (isCookieAllowed()) {
-                let item;
-                if (storageType === StorageType.localStorage) {
-                    item = localStorage.getItem(key);
-                } else {
-                    item = sessionStorage.getItem(key);
-                }
-                //Return item if not expired
-                let itemInJson = undefined;
+                const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
+                const slot = activeSlot(storage, key);
+                const item = storage.getItem(slot);
                 if (item !== null) {
-                    itemInJson = JSON.parse(item);
-                    const now = new Date();
-                    // compare the expiry time of the item with the current time
-                    if (now.getTime() > itemInJson.expiry) {
-                        // If the item is expired, delete the item from storage
-                        // and return null
-                        localStorage.removeItem(key);
+                    const itemInJson: ChatSnapshot = JSON.parse(item);
+                    const now = Date.now();
+                    if (now > itemInJson.expiry) {
+                        if (!Object.values(itemInJson.discardedIds ?? {}).some(expiry => expiry >= now)) {
+                            storage.removeItem(slot);
+                        }
                         return null;
                     }
                     return itemInJson.data;
@@ -126,11 +151,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             hostSnapshots.delete(`${storageType}:${key}`);
             if (isCookieAllowed()) {
                 if (key) {
-                    if (storageType === StorageType.localStorage) {
-                        return localStorage.removeItem(key);
-                    } else {
-                        return sessionStorage.removeItem(key);
-                    }
+                    const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
+                    storage.removeItem(activeSlot(storage, key));
+                    storage.removeItem(`${key}:generation`);
                 }
             } else {
                 // get data from in memory db when cookie is disabled
