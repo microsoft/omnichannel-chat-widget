@@ -164,6 +164,7 @@ it.each([true, false])("lets the customer close after repeated failures and reop
     const initial = getLiveChatWidgetContextInitialState(props);
     initial.appStates.conversationState = ConversationState.Active;
     initial.appStates.outsideOperatingHours = outsideHours;
+    initial.appStates.isUserAuthenticated = true;
     initial.domainStates.liveChatContext = { requestId: "saved", chatToken: { chatId: "chat" } };
     const facade = {
         getChatSDK: () => props.chatSDK,
@@ -192,6 +193,7 @@ it.each([true, false])("lets the customer close after repeated failures and reop
     const launcher = await screen.findByText(outsideHours ? "We're Offline" : "Let's Chat!");
     const closed = getStateFromCache(cacheId);
     expect(closed.appStates.conversationState).toBe(ConversationState.Closed);
+    expect(closed.appStates.isUserAuthenticated).toBe(false);
     expect(closed.domainStates.liveChatContext).toBeUndefined();
     expect(closed.domainStates.startChatFailureType).toBe(StartChatFailureType.Generic);
     expect(isCachedChatRestorable(closed)).toBe(false);

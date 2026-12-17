@@ -545,15 +545,23 @@ const reducer = (state: ILiveChatWidgetContext, action: ILiveChatWidgetAction): 
             };
 
         case LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT: {
-            // A retry marker belongs to the saved context, not to the next chat.
-            const updateContext = (domain: ILiveChatWidgetContext["domainStates"]) => ({
-                ...domain,
-                liveChatContext: action.payload,
-                startChatFailureType: !action.payload && domain.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure
-                    ? StartChatFailureType.Generic : domain.startChatFailureType
-            });
-            inMemory = { ...inMemory, domainStates: updateContext(inMemory.domainStates) };
-            return { ...state, domainStates: updateContext(state.domainStates) };
+            // The retry marker and authentication flag belong to the saved chat.
+            const updateContext = (current: ILiveChatWidgetContext) => {
+                const { appStates, domainStates } = current;
+                const clearing = !action.payload && !!domainStates.liveChatContext;
+                return {
+                    ...current,
+                    appStates: clearing ? { ...appStates, isUserAuthenticated: false } : appStates,
+                    domainStates: {
+                        ...domainStates,
+                        liveChatContext: action.payload,
+                        startChatFailureType: !action.payload && domainStates.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure
+                            ? StartChatFailureType.Generic : domainStates.startChatFailureType
+                    }
+                };
+            };
+            inMemory = updateContext(inMemory);
+            return updateContext(state);
         }
 
         case LiveChatWidgetActionType.SET_WIDGET_STATE:

@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - [Bug] A reload during a retry of a failed conversation lookup now keeps the saved chat available until the retry finishes. (AB#6868935)
-- [Bug] A failed lookup in another tab now preserves the saved chat's authentication flag for retry. When a hidden launcher starts a new chat after the saved chat expires, it clears that flag. (AB#6868935)
+- [Bug] A failed lookup in another tab now preserves the saved chat's authentication flag for retry. The widget clears that flag when the chat expires, the customer closes it, or the retry fails for another reason. (AB#6868935)
 - [Bug] Customer and agent message edits no longer increase the unread count or trigger a new message notification. (AB#6868935)
 - [Bug] When a saved chat is restored and the conversation-details lookup returns no state (empty or failed lookup), keep the saved chat context and let SDK `startChat` decide, instead of clearing the chat and starting a new one. Closed and WrapUp conversations are still cleared. If SDK `startChat` fails with `ConversationDetailsRetrievalFailure`, keep the saved chat restorable so that a page reload tries the restore again. After a successful retry, keep the current chat token even if another tab saved the failure without it. If the SDK confirms that a chat expired, a hidden launcher blocks competing starts throughout the pre-chat lookup and restart. (AB#6868935)
 

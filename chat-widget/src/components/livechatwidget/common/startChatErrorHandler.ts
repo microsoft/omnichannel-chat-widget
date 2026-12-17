@@ -29,6 +29,7 @@ const isAuthenticationError = (errorMessage: string): boolean => {
 export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any, isStartChatSuccessful: boolean, persistedState?: ILiveChatWidgetContext, retryingLookup = false): ConversationState | undefined => {
     if (retryingLookup && !(ex instanceof ChatSDKError && ex.message === ChatSDKErrorName.ConversationDetailsRetrievalFailure)) {
         dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+        dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
     }
     if (!ex) {
         logWidgetLoadFailed();

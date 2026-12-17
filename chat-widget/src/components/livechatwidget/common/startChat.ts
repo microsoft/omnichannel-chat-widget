@@ -240,9 +240,6 @@ const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<IL
 
             // Keep the same guard through the survey lookup and fresh start. A hidden launcher
             // has no button to restart the expired chat, and a broadcast can arrive while Closed.
-            if (state.appStates.isUserAuthenticated) {
-                dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
-            }
             const freshParams = await prepareNewChat(facadeChatSDK, dispatch, false, false, state, props);
             if (freshParams) {
                 // React has not necessarily rendered the cleanup and Loading actions yet.

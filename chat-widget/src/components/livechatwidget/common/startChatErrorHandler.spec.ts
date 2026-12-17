@@ -97,6 +97,37 @@ describe("saved chat restore errors", () => {
         expect(start).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext, wasAuthenticated: true }));
     });
 
+    it.each([
+        [ChatSDKErrorName.InvalidConversation, false],
+        [ChatSDKErrorName.ClosedConversation, true],
+        [ChatSDKErrorName.ConversationInitializationFailure, false]
+    ] as const)("does not carry authentication from an abandoned cross-tab retry into another chat (%s, hidden: %s)", async (error, hideStartChatButton) => {
+        const { facade, props } = createFacade();
+        const start = jest.spyOn(facade, "startChat").mockRejectedValue(new ChatSDKError(error));
+        jest.spyOn(facade, "getPreChatSurvey").mockResolvedValue("survey");
+        const failed = {
+            ...saved,
+            appStates: { ...saved.appStates, conversationState: ConversationState.Error, isUserAuthenticated: true },
+            domainStates: { ...saved.domainStates, startChatFailureType: StartChatFailureType.ConversationDetailsRetrievalFailure }
+        };
+        let local: ILiveChatWidgetContext = {
+            ...saved,
+            appStates: { ...saved.appStates, conversationState: ConversationState.Loading, hideStartChatButton, isUserAuthenticated: false },
+            domainStates: {
+                ...saved.domainStates,
+                liveChatContext: undefined,
+                liveChatConfig: { ...chatConfig, LiveWSAndLiveChatEngJoin: { msdyn_authenticatedsigninoptional: "true" } }
+            }
+        };
+        const reducer = createReducer();
+        await initStartChat(facade, action => { local = reducer(local, action); }, jest.fn(), local, props, { liveChatContext }, failed);
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext, wasAuthenticated: true }));
+
+        const next = { requestId: "another-request", chatToken: { chatId: "another-chat" } };
+        await initStartChat(facade, jest.fn(), jest.fn(), local, props, { liveChatContext: next });
+        expect(start).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: next, wasAuthenticated: false }));
+    });
+
     it("clears the saved context when the SDK lookup returns 404", async () => {
         const { dispatch, chatToken, requestId } = await restoreWithLookupFailure(404);
 
@@ -109,17 +140,17 @@ describe("saved chat restore errors", () => {
 
     it.each([ChatSDKErrorName.InvalidConversation, ChatSDKErrorName.ClosedConversation])(
         "opens pre-chat for a hidden launcher after the SDK confirms %s", async error => {
-            const dispatch = jest.fn();
             const { facade, props } = createFacade();
             jest.spyOn(facade, "startChat").mockRejectedValue(new ChatSDKError(error));
             jest.spyOn(facade, "getPreChatSurvey").mockResolvedValue("survey");
-            const state = { ...saved, appStates: { ...saved.appStates, hideStartChatButton: true, isUserAuthenticated: true } };
+            let state: ILiveChatWidgetContext = { ...saved, appStates: { ...saved.appStates, hideStartChatButton: true, isUserAuthenticated: true } };
+            const reducer = createReducer();
 
-            await initStartChat(facade, dispatch, jest.fn(), state, { ...props, controlProps: { hideStartChatButton: true } }, { liveChatContext });
+            await initStartChat(facade, action => { state = reducer(state, action); }, jest.fn(), state, { ...props, controlProps: { hideStartChatButton: true } }, { liveChatContext });
 
-            expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
-            expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
-            expect(dispatch).toHaveBeenCalledWith({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Prechat });
+            expect(state.domainStates.liveChatContext).toBeUndefined();
+            expect(state.appStates.isUserAuthenticated).toBe(false);
+            expect(state.appStates.conversationState).toBe(ConversationState.Prechat);
             expect(facade.startChat).toHaveBeenCalledTimes(1);
         }
     );
