@@ -43,7 +43,7 @@ const activeSlot = (storage: Storage, key: string) => {
     return generation ? `${key}:${generation}` : key;
 };
 
-const writeSnapshot = (storage: Storage, key: string, slot: string, value: string, rotate: boolean) => {
+const writeSnapshot = (storage: Storage, key: string, slot: string, value: string, rotate: boolean, direct = false) => {
     const generation = rotate ? newGuid() : undefined;
     const target = generation ? `${key}:${generation}` : slot;
     storage.setItem(target, value);
@@ -60,11 +60,11 @@ const writeSnapshot = (storage: Storage, key: string, slot: string, value: strin
         }
         storage.removeItem(slot);
     }
-    return storage.getItem(target) === value;
+    return !direct || storage.getItem(target) === value;
 };
 
 interface DefaultClientDataStore extends IContextDataStore {
-    setData: (key: string, data: unknown, chat?: { id?: string; discardedId?: string; direct: boolean }) => boolean;
+    setData: (key: string, data: unknown, chat?: { id?: string; discardedIds?: string[]; direct: boolean }) => boolean;
 }
 
 export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: StorageType = StorageType.localStorage): DefaultClientDataStore => {
@@ -81,7 +81,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const cached: ChatSnapshot | undefined = storage ? previous && JSON.parse(previous) : hostSnapshots.get(hostKey);
                 const current = cached && cached.expiry >= now ? cached : undefined;
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
-                const delayedReset = chat?.discardedId && !chat.id && current?.chatId && current.chatId !== chat.discardedId;
+                const delayedReset = chat?.discardedIds?.length && !chat.id && current?.chatId && !chat.discardedIds.includes(current.chatId);
                 const discardedIds = { ...cached?.discardedIds };
                 for (const id of Object.keys(discardedIds)) {
                     if (discardedIds[id] < now) {
@@ -91,12 +91,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 if (chat?.id && discardedIds[chat.id]) {
                     return false;
                 }
-                const newDiscard = chat?.discardedId && !discardedIds[chat.discardedId] ? chat.discardedId : undefined;
-                if (delayedReset && !newDiscard) {
+                const newDiscards = chat?.discardedIds?.filter(id => !discardedIds[id]) ?? [];
+                if (delayedReset && !newDiscards.length) {
                     return false;
                 }
-                if (newDiscard) {
-                    discardedIds[newDiscard] = now + ttlInMs;
+                for (const id of newDiscards) {
+                    discardedIds[id] = now + ttlInMs;
                 }
                 const snapshot = {
                     expiry: delayedReset ? current.expiry : now + ttlInMs,
@@ -113,7 +113,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                 } else if (key) {
                     const strItem = JSON.stringify({ data: delayedReset ? current.data : data, ...snapshot });
-                    return writeSnapshot(storage, key, slot, strItem, !!newDiscard && storageType === StorageType.localStorage);
+                    return writeSnapshot(storage, key, slot, strItem, newDiscards.length > 0 && storageType === StorageType.localStorage, chat?.direct);
                 }
             } catch (error) {
                 TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {

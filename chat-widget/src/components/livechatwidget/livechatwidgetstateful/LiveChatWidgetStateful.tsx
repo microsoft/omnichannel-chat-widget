@@ -787,13 +787,16 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         }
         const message = {
             eventName: widgetStateEventId,
-            ...(invalidatedChatId.current && { discardedId: invalidatedChatId.current }),
+            ...(invalidatedChatId.current && { discardedIds: [invalidatedChatId.current] }),
             payload: loading && restore?.fromAnotherTab && !restore.discarded ? restore.saved : {
                 ...state,
                 appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
             }
         };
-        return restore && saveRestore.current ? saveRestore.current(message, restore.discarded ? saved : undefined) : message;
+        if (saveRestore.current && (restore || props.contextDataStore)) {
+            return saveRestore.current(message, restore?.discarded ? saved : undefined, restore?.discardedReconnectId);
+        }
+        return message;
     };
 
     // Legacy React roots defer passive effects even after flushSync. Save before the next SDK call.

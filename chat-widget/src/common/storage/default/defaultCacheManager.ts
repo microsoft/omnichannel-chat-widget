@@ -12,7 +12,7 @@ export class defaultCacheManager {
 }
 
 let sessionWriterId: string | undefined;
-type RestoreEvent = ICustomEvent & { restoreWriterId?: string; discardedId?: string };
+type RestoreEvent = ICustomEvent & { restoreWriterId?: string; discardedIds?: string[] };
 
 export const chatKey = (state?: ILiveChatWidgetContext) => {
     const context = state?.domainStates?.liveChatContext;
@@ -24,9 +24,9 @@ export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInM
     const save = (message: RestoreEvent, direct = false) => {
         try {
             // A cleanup can still carry the old chat token. It is not a replacement chat.
-            const reset = message.discardedId && !message.payload?.domainStates?.liveChatContext;
+            const reset = message.discardedIds?.length && !message.payload?.domainStates?.liveChatContext;
             return defaultClientDataStoreProvider(ttlInMins, storageType).setData(widgetCacheId, JSON.stringify(message.payload), {
-                id: reset ? undefined : chatKey(message.payload), discardedId: message.discardedId, direct
+                id: reset ? undefined : chatKey(message.payload), discardedIds: message.discardedIds, direct
             });
         } catch (error) {
             console.error("Error in setting data to localstorage", error);
@@ -42,12 +42,18 @@ export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInM
         }
     });
 
-    return (message: ICustomEvent, discarded?: ILiveChatWidgetContext): RestoreEvent => {
+    return (message: RestoreEvent, discarded?: ILiveChatWidgetContext, reconnectId?: string): RestoreEvent => {
         // The page can unload before delivery. Do not let an older echo overwrite this snapshot.
         if (message.eventName !== widgetCacheId) {
             return message;
         }
-        const event = discarded ? { ...message, discardedId: chatKey(discarded) } : message;
+        // A reconnect-only restore can publish a refreshed ID before sign-out clears it.
+        const original = chatKey(discarded);
+        const discardedIds = original ? [original] : [];
+        if (reconnectId && reconnectId !== discarded?.appStates.reconnectId) {
+            discardedIds.push(Md5.init(reconnectId));
+        }
+        const event = discardedIds.length ? { ...message, discardedIds } : message;
         return save(event, true) ? { ...event, restoreWriterId: writerId() } : event;
     };
 };

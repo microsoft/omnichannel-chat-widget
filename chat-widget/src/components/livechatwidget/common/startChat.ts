@@ -309,6 +309,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                     const restore = cachedChatRestores.get(facadeChatSDK);
                     if (restore) {
                         restore.discarded = true;
+                        restore.discardedReconnectId = params?.reconnectId;
                     }
                     // Commit the reset before the SDK starts a different chat.
                     flushSync(() => {

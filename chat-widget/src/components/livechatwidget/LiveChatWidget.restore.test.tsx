@@ -122,6 +122,25 @@ describe("cached chat restore on reload", () => {
         expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ reconnectId: "current" }));
     });
 
+    it("rejects both reconnect IDs after sign-out during a reconnect-only restore", async () => {
+        const { sdk, props, key, read, post } = setup(false, ConversationState.Active, undefined, {
+            popoutReconnectId: "previous", autoReconnect: true, signedOut: true
+        });
+        const previous = read();
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getChatReconnectContext.mockResolvedValue({ reconnectId: "current" });
+        await act(async () => { render(<LiveChatWidget {...props} />, { legacyRoot: true }); });
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ wasAuthenticated: true }));
+        const refreshed = post.mock.calls.map(([event]) => event).find(event =>
+            event.eventName === key && event.payload?.appStates.reconnectId === "current")?.payload;
+        expect(refreshed?.appStates.conversationState).toBe(ConversationState.Active);
+        expect(read().appStates.reconnectId).toBeUndefined();
+        for (const payload of [previous, refreshed]) {
+            act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload }));
+            expect(read().appStates.reconnectId).toBeUndefined();
+        }
+    });
+
     it("persists custom context and minimize updates during a pending lookup", async () => {
         const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext);
         sdk.getConversationDetails.mockReturnValue(new Promise(() => undefined));
@@ -280,6 +299,32 @@ describe("cached chat restore on reload", () => {
         expect(atStart?.appStates.isUserAuthenticated).toBe(false);
         expect(atAdapter?.domainStates.liveChatContext).toEqual(replacement);
         expect(atAdapter?.appStates.conversationState).toBe(ConversationState.Active);
+    });
+
+    it("persists changes to the supplied store after the restore finishes", async () => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "host-updates" });
+        const cache = new Map([[key, JSON.stringify(read())]]);
+        const contextDataStore = {
+            getData: (id: string) => cache.get(id),
+            setData: (id: string, value: string) => cache.set(id, value),
+            removeData: (id: string) => cache.delete(id)
+        };
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.startChat.mockResolvedValueOnce(undefined);
+        sdk.createChatAdapter.mockResolvedValueOnce({});
+        sdk.getCurrentLiveChatContext.mockResolvedValue(liveChatContext);
+        await act(async () => { render(<LiveChatWidget {...props} contextDataStore={contextDataStore} />); });
+        expect(sdk.getChatToken).toHaveBeenCalled();
+        act(() => {
+            BroadcastService.postMessage({ eventName: BroadcastEvent.SetCustomContext, payload: { topic: "later" } });
+            BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } });
+        });
+        const reload = getLiveChatWidgetContextInitialState({ ...props, contextDataStore });
+        expect(reload).toMatchObject({
+            appStates: { conversationState: ConversationState.Active, isMinimized: true },
+            domainStates: { liveChatContext, customContext: { topic: "later" } }
+        });
+        expect(read().domainStates.customContext).toBeUndefined();
     });
 
     it("uses the host snapshot on reload instead of copying a different browser chat into the host store", async () => {

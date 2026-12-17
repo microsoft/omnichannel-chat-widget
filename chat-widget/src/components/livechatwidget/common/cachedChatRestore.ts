@@ -7,6 +7,7 @@ export const cachedChatRestores = new WeakMap<FacadeChatSDK, {
     saved: ILiveChatWidgetContext;
     fromAnotherTab?: boolean;
     discarded?: boolean;
+    discardedReconnectId?: string;
 }>();
 
 // A late restore cannot install the other tab's state until the SDK accepts the reconnect.
