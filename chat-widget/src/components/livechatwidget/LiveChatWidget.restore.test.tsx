@@ -365,6 +365,30 @@ describe("cached chat restore on reload", () => {
         expect(defaultClientDataStoreProvider(30).getData(key)).toBe(JSON.stringify(payload));
     });
 
+    it("keeps the new chat when the second tab directly resets the previous chat", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { signedOut: true });
+        const firstTab = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const secondTab = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const firstChat = read();
+        const secondChat = read();
+        const reset = read();
+        reset.appStates.conversationState = ConversationState.Loading;
+        reset.appStates.isUserAuthenticated = false;
+        reset.domainStates.liveChatContext = undefined;
+        const replacement = read();
+        replacement.appStates.isUserAuthenticated = false;
+        replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+
+        firstTab({ eventName: key, payload: reset }, firstChat);
+        firstTab({ eventName: key, payload: replacement }, firstChat);
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+
+        const delayed = secondTab({ eventName: key, payload: reset }, secondChat);
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+    });
+
     it.each([false, true])("does not retry a failed sign-out reset over a newer chat (direct: %s)", direct => {
         const { key, read } = setup(false, ConversationState.Active, liveChatContext);
         const old = read();

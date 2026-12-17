@@ -55,7 +55,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const cached: ChatSnapshot | undefined = previous ? JSON.parse(previous) : hostSnapshots.get(hostKey);
                 const current = cached && cached.expiry >= now ? cached : undefined;
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
-                const delayedReset = chat?.discardedId && !chat.direct && !chat.id && current?.chatId && current.chatId !== chat.discardedId;
+                const delayedReset = chat?.discardedId && !chat.id && current?.chatId && current.chatId !== chat.discardedId;
                 const discardedIds = { ...current?.discardedIds };
                 for (const id of Object.keys(discardedIds)) {
                     if (discardedIds[id] < now) {
