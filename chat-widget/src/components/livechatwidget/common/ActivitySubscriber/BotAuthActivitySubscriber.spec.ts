@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { BotAuthActivitySubscriber, EXTENDED_BOT_AUTH_WAIT_MS, FINAL_BOT_AUTH_REQUEST_GRACE_MS } from "./BotAuthActivitySubscriber";
 import { BroadcastEvent, TelemetryEvent } from "../../../../common/telemetry/TelemetryConstants";
-import { BotAuthActivitySubscriber, EXTENDED_BOT_AUTH_WAIT_MS } from "./BotAuthActivitySubscriber";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { TelemetryHelper } from "../../../../common/telemetry/TelemetryHelper";
 
@@ -22,19 +22,16 @@ interface IFakeSubscription {
     active: boolean;
 }
 
-// How the LCW host answers.
-// "scoped": echoes the card's requestId, reports a registered provider and pushes the provider's result when it arrives.
-// "legacy": an older host that answers each request with an untagged snapshot of the stored result and never pushes.
-// "none": no responder (a standalone consumer).
-type HostMode = "scoped" | "legacy" | "none";
+// The LCW host answers only requests, with a snapshot of the result it has stored at that moment.
+// "new": also reports a registered provider with functionIsSet: true. "old": no flag. "none": no responder.
+type HostMode = "new" | "old" | "none";
 
 interface IFakeHost {
     mode: HostMode;
     providerRegistered: boolean;
-    // The provider's result as stored by the host. Separate from what any reply carries.
-    result?: boolean;
-    cardRequestId?: string;
-    subscribersWhenCardPosted?: number;
+    // The provider's result as stored by the host, set independently of any request.
+    stored?: boolean;
+    replyDelayMs: number;
 }
 
 const signInActivity = () => ({
@@ -53,8 +50,8 @@ const flushPromises = async () => {
     }
 };
 
-// Small steps so a reply is processed at the time it arrives, not at the next interval boundary.
-const advance = async (ms: number, step = 100) => {
+// Small steps so a reply is processed when it arrives, not at the next interval boundary.
+const advance = async (ms: number, step = 50) => {
     for (let elapsed = 0; elapsed < ms; elapsed += step) {
         jest.advanceTimersByTime(Math.min(step, ms - elapsed));
         await flushPromises();
@@ -68,35 +65,31 @@ describe("BotAuthActivitySubscriber", () => {
     const deliver = (payload: any) => subscriptions
         .filter(s => s.active)
         .forEach(s => s.callback({ eventName: BroadcastEvent.BotAuthConfigResponse, payload }));
-    // Host replies arrive asynchronously, like BroadcastChannel messages.
-    const reply = (payload: any) => {
-        Promise.resolve().then(() => deliver(payload));
-    };
 
     const onPost = (event: any) => {
-        if (event.eventName === BroadcastEvent.SigninCardReceived) {
-            host.cardRequestId = event.payload?.requestId;
-            host.subscribersWhenCardPosted = subscriptions.filter(s => s.active).length;
-        } else if (event.eventName === BroadcastEvent.BotAuthConfigRequest) {
-            if (host.mode === "scoped") {
-                reply({ requestId: event.payload?.requestId, response: host.result, functionIsSet: host.providerRegistered || undefined });
-            } else if (host.mode === "legacy") {
-                reply({ response: host.result });
-            }
+        if (event.eventName !== BroadcastEvent.BotAuthConfigRequest || host.mode === "none") {
+            return;
+        }
+        // Snapshot taken when the request arrives; delivered asynchronously like a BroadcastChannel message.
+        const payload = host.mode === "new"
+            ? { response: host.stored, functionIsSet: host.providerRegistered || undefined }
+            : { response: host.stored };
+        if (host.replyDelayMs > 0) {
+            setTimeout(() => deliver(payload), host.replyDelayMs);
+        } else {
+            Promise.resolve().then(() => deliver(payload));
         }
     };
 
-    // The provider's callback result reaches the host at atMs. Only a scoped host pushes it to the widget.
+    // The provider finishes at atMs. The host only stores the result; it doesn't send it.
     const completeProviderAt = (atMs: number, show: boolean) => setTimeout(() => {
-        host.result = show;
-        if (host.mode === "scoped") {
-            reply({ requestId: host.cardRequestId, response: show, functionIsSet: true });
-        }
+        host.stored = show;
     }, atMs);
 
     const postedEvents = (eventName: string) => (BroadcastService.postMessage as jest.Mock).mock.calls
         .map(([event]) => event)
         .filter(event => event.eventName === eventName);
+    const requestCount = () => postedEvents(BroadcastEvent.BotAuthConfigRequest).length;
 
     const expectWaitEnded = (description: string) => expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
         Event: TelemetryEvent.SetBotAuthProviderFetchConfig,
@@ -106,6 +99,7 @@ describe("BotAuthActivitySubscriber", () => {
     const expectCleanedUp = () => {
         expect(subscriptions).toHaveLength(1);
         expect(subscriptions[0].active).toBe(false);
+        expect(jest.getTimerCount()).toBe(0);
     };
 
     const startApply = async (fallbackShowSignInCard?: boolean, options: { fetchBotAuthConfigRetries?: number; fetchBotAuthConfigRetryInterval?: number } = {}) => {
@@ -121,11 +115,21 @@ describe("BotAuthActivitySubscriber", () => {
         return { activity, result, isSettled: () => settled };
     };
 
+    // Runs until the wait has ended and returns how long it took.
+    const runToEnd = async (isSettled: () => boolean, limitMs = 8000) => {
+        let elapsed = 0;
+        while (!isSettled() && elapsed < limitMs) {
+            await advance(50);
+            elapsed += 50;
+        }
+        return elapsed;
+    };
+
     beforeEach(() => {
         jest.useFakeTimers();
         jest.clearAllMocks();
         subscriptions = [];
-        host = { mode: "scoped", providerRegistered: true };
+        host = { mode: "new", providerRegistered: true, replyDelayMs: 0 };
         (BroadcastService.getMessageByEventName as jest.Mock).mockImplementation(() => ({
             subscribe: (callback: (data: any) => void) => {
                 const subscription: IFakeSubscription = { callback, active: true };
@@ -137,155 +141,158 @@ describe("BotAuthActivitySubscriber", () => {
     });
 
     afterEach(() => {
+        jest.clearAllTimers();
         jest.useRealTimers();
     });
 
-    it("subscribes before posting the card and tags the card and every request with one requestId", async () => {
-        const { result } = await startApply();
-        await advance(EXTENDED_BOT_AUTH_WAIT_MS);
+    it("keeps the card payload and sends untagged requests", async () => {
+        const { result, isSettled } = await startApply();
+        await runToEnd(isSettled);
         await result;
 
-        const [cardEvent] = postedEvents(BroadcastEvent.SigninCardReceived);
-        expect(host.subscribersWhenCardPosted).toBe(1);
-        expect(cardEvent.payload).toEqual({ sasUrl: "https://example.com/sas", conversationId: "conversation-1", requestId: expect.any(String) });
-        expect(postedEvents(BroadcastEvent.BotAuthConfigRequest).every(event => event.payload.requestId === cardEvent.payload.requestId)).toBe(true);
+        expect(postedEvents(BroadcastEvent.SigninCardReceived)[0].payload).toEqual({ sasUrl: "https://example.com/sas", conversationId: "conversation-1" });
+        expect(postedEvents(BroadcastEvent.BotAuthConfigRequest).every(event => event.payload === undefined)).toBe(true);
     });
 
-    describe("with a scoped host and a registered provider", () => {
-        it.each([100, 800, 4200, 5500])("hides the card as soon as the provider returns {show: false} at %i ms", async (atMs) => {
-            const { result, isSettled } = await startApply();
-            completeProviderAt(atMs, false);
-
-            await advance(atMs);
-
-            expect(isSettled()).toBe(true);
-            expect(await result).toBeUndefined();
-            expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.SetBotAuthProviderHideCard }));
-            expect(postedEvents(BroadcastEvent.BotAuthConfigRequest)).toHaveLength(Math.floor(atMs / 1000) + 1);
-            expectWaitEnded(`outcome: response, response: false, attempts: ${Math.floor(atMs / 1000) + 1}, waitMs: ${atMs}, providerRegistered: true, extendedWait: true, scopedReply: true`);
-            expectCleanedUp();
-            expect(jest.getTimerCount()).toBe(0);
-        });
-
-        it("shows the card when the provider returns {show: true} at 5500 ms, even with fallbackShowSignInCard false", async () => {
-            const { activity, result, isSettled } = await startApply(false);
-            completeProviderAt(5500, true);
-
-            await advance(5500);
-
-            expect(isSettled()).toBe(true);
-            expect(await result).toBe(activity);
-            expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.SetBotAuthProviderDisplayCard }));
-            expectCleanedUp();
-        });
-
-        it("falls back after the 6 s wait when the provider has no result, and ignores a later result", async () => {
-            const { activity, result } = await startApply();
-            completeProviderAt(7000, false);
-
-            await advance(EXTENDED_BOT_AUTH_WAIT_MS);
-
-            expect(await result).toBe(activity);
-            expect(postedEvents(BroadcastEvent.BotAuthConfigRequest)).toHaveLength(6);
-            expectWaitEnded("outcome: noResponse, response: undefined, attempts: 6, waitMs: 6000, providerRegistered: true, extendedWait: true, scopedReply: true");
-            expectCleanedUp();
-
-            await advance(1000);
-            expect(TelemetryHelper.logLoadingEvent).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.SetBotAuthProviderHideCard }));
-        });
-
+    describe("with a host that reports a registered provider", () => {
         it.each([
-            [{ fetchBotAuthConfigRetries: 3 }],
-            [{ fetchBotAuthConfigRetryInterval: 1000 }],
-            [{ fetchBotAuthConfigRetries: 3, fetchBotAuthConfigRetryInterval: 1000 }]
-        ])("doesn't extend a wait the customer configured: %j", async (options) => {
-            const { activity, result } = await startApply(undefined, options);
+            [false, true, undefined],
+            [true, false, "card"]
+        ])("reads {show: %s} stored at 5500 ms with the final request at 6 s (fallback %s)", async (show, fallback, expected) => {
+            const { activity, result, isSettled } = await startApply(fallback);
+            completeProviderAt(5500, show);
 
-            await advance(3000);
+            const elapsed = await runToEnd(isSettled);
+
+            expect(await result).toBe(expected === "card" ? activity : undefined);
+            expect(elapsed).toBe(EXTENDED_BOT_AUTH_WAIT_MS);
+            expect(requestCount()).toBe(7);
+            expect(TelemetryHelper.logLoadingEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+                Event: show ? TelemetryEvent.SetBotAuthProviderDisplayCard : TelemetryEvent.SetBotAuthProviderHideCard
+            }));
+            expectWaitEnded(`outcome: response, response: ${show}, attempts: 7, waitMs: 6000, providerRegistered: true, extendedWait: true`);
+            expectCleanedUp();
+        });
+
+        it("falls back about 100 ms after the final request when there's no result", async () => {
+            const { activity, result, isSettled } = await startApply();
+
+            const elapsed = await runToEnd(isSettled);
 
             expect(await result).toBe(activity);
-            expect(postedEvents(BroadcastEvent.BotAuthConfigRequest)).toHaveLength(3);
+            expect(elapsed).toBe(EXTENDED_BOT_AUTH_WAIT_MS + FINAL_BOT_AUTH_REQUEST_GRACE_MS);
+            expect(requestCount()).toBe(7);
+            expectWaitEnded("outcome: noResponse, response: undefined, attempts: 7, waitMs: 6100, providerRegistered: true, extendedWait: true");
+            expectCleanedUp();
+        });
+
+        it("ends the wait as soon as a request returns a result", async () => {
+            const { result, isSettled } = await startApply();
+            completeProviderAt(1500, false);
+
+            const elapsed = await runToEnd(isSettled);
+
+            expect(await result).toBeUndefined();
+            expect(elapsed).toBe(2000);
+            expect(requestCount()).toBe(3);
+            expectCleanedUp();
+        });
+
+        it("uses a result the host already has from the first request", async () => {
+            host.stored = false;
+            const { result, isSettled } = await startApply();
+
+            const elapsed = await runToEnd(isSettled);
+
+            expect(await result).toBeUndefined();
+            expect(elapsed).toBe(0);
+            expect(requestCount()).toBe(1);
+            expectCleanedUp();
         });
     });
 
-    it("keeps the 3 s base wait when the scoped host reports no provider", async () => {
-        host.providerRegistered = false;
-        const { activity, result } = await startApply();
+    it("reads a result stored at 2500 ms from an older host with the final request at 3 s", async () => {
+        host.mode = "old";
+        const { result, isSettled } = await startApply();
+        completeProviderAt(2500, false);
 
-        await advance(3000);
+        const elapsed = await runToEnd(isSettled);
 
-        expect(await result).toBe(activity);
-        expect(postedEvents(BroadcastEvent.BotAuthConfigRequest)).toHaveLength(3);
-        expectWaitEnded("outcome: noResponse, response: undefined, attempts: 3, waitMs: 3000, providerRegistered: false, extendedWait: false, scopedReply: true");
-    });
-
-    it("ignores replies for another card, and untagged replies once the host has replied for this card", async () => {
-        host.providerRegistered = false;
-        const { activity, result } = await startApply();
-
-        deliver({ requestId: "another-card", response: false, functionIsSet: true });
-        deliver({ response: false });
-        await advance(3000);
-
-        expect(await result).toBe(activity);
-        expect(postedEvents(BroadcastEvent.BotAuthConfigRequest)).toHaveLength(3);
-        expectWaitEnded("providerRegistered: false, extendedWait: false, scopedReply: true");
-    });
-
-    it.each([
-        [false, true, "hides"],
-        [true, false, "shows"]
-    ])("keeps the first boolean reply (%s, then %s) and %s the card", async (first, second, outcome) => {
-        host.mode = "none";
-        const { activity, result } = await startApply();
-        const requestId = host.cardRequestId;
-
-        deliver({ requestId, response: undefined });
-        deliver({ requestId, response: null });
-        deliver({ requestId, response: "false" });
-        deliver({ requestId, response: first });
-        deliver({ requestId, response: first });
-        deliver({ requestId, response: second });
-        deliver({ response: second });
-        await flushPromises();
-
-        expect(await result).toBe(outcome === "hides" ? undefined : activity);
-        expectWaitEnded(`outcome: response, response: ${first}, attempts: 1, waitMs: 0`);
+        expect(await result).toBeUndefined();
+        expect(elapsed).toBe(3000);
+        expect(requestCount()).toBe(4);
+        expectWaitEnded("outcome: response, response: false, attempts: 4, waitMs: 3000, providerRegistered: false, extendedWait: false");
         expectCleanedUp();
     });
 
-    describe("with an older host that only answers requests with an untagged snapshot", () => {
-        it.each([
-            [1500, 2000, "hides"],
-            [2500, 3000, "falls back"],
-            [5500, 3000, "falls back"]
-        ])("when the provider returns {show: false} at %i ms, ends the wait at %i ms and %s", async (atMs, endMs, outcome) => {
-            host.mode = "legacy";
-            const { activity, result, isSettled } = await startApply();
-            completeProviderAt(atMs, false);
+    it("falls back when the final reply takes longer than the grace period", async () => {
+        host.mode = "old";
+        host.replyDelayMs = FINAL_BOT_AUTH_REQUEST_GRACE_MS + 50;
+        const { activity, result, isSettled } = await startApply();
+        completeProviderAt(2500, false);
 
-            await advance(endMs);
+        const elapsed = await runToEnd(isSettled);
 
-            expect(isSettled()).toBe(true);
-            expect(await result).toBe(outcome === "hides" ? undefined : activity);
-            expect(postedEvents(BroadcastEvent.BotAuthConfigRequest)).toHaveLength(3);
-            expectWaitEnded(`waitMs: ${endMs}, providerRegistered: false, extendedWait: false, scopedReply: false`);
-            expectCleanedUp();
-        });
+        expect(await result).toBe(activity);
+        expect(elapsed).toBe(3000 + FINAL_BOT_AUTH_REQUEST_GRACE_MS);
+
+        // The late reply to the final request arrives after the wait and changes nothing.
+        await advance(100);
+        expect(TelemetryHelper.logLoadingEvent).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Event: TelemetryEvent.SetBotAuthProviderHideCard }));
+        expectCleanedUp();
+    });
+
+    it.each([
+        [{ fetchBotAuthConfigRetries: 3 }],
+        [{ fetchBotAuthConfigRetryInterval: 1000 }],
+        [{ fetchBotAuthConfigRetries: 3, fetchBotAuthConfigRetryInterval: 1000 }]
+    ])("with customer timing %j, waits exactly retries x interval with no extension or final request", async (options) => {
+        const { activity, result, isSettled } = await startApply(undefined, options);
+        completeProviderAt(2500, false);
+
+        const elapsed = await runToEnd(isSettled);
+
+        expect(await result).toBe(activity);
+        expect(elapsed).toBe(3000);
+        expect(requestCount()).toBe(3);
+        expectWaitEnded("attempts: 3, waitMs: 3000, providerRegistered: true, extendedWait: false");
+        expectCleanedUp();
     });
 
     it.each([
         [undefined, true],
         [false, false],
         [true, true]
-    ])("with no responder and fallbackShowSignInCard %s, shows card: %s", async (fallback, showsCard) => {
+    ])("with no responder and fallbackShowSignInCard %s, shows card: %s after about 3.1 s", async (fallback, showsCard) => {
         host.mode = "none";
-        const { activity, result } = await startApply(fallback);
+        const { activity, result, isSettled } = await startApply(fallback);
 
-        await advance(3000);
+        const elapsed = await runToEnd(isSettled);
 
         expect(await result).toBe(showsCard ? activity : undefined);
-        expect(postedEvents(BroadcastEvent.BotAuthConfigRequest)).toHaveLength(3);
+        expect(elapsed).toBe(3000 + FINAL_BOT_AUTH_REQUEST_GRACE_MS);
+        expect(requestCount()).toBe(4);
+        expectCleanedUp();
+    });
+
+    it.each([
+        [false, true, "hides"],
+        [true, false, "shows"]
+    ])("keeps the first boolean reply (%s, then %s) and %s the card at once", async (first, second, outcome) => {
+        host.mode = "none";
+        const { activity, result, isSettled } = await startApply();
+
+        deliver({ response: undefined });
+        deliver({ response: null });
+        deliver({ response: "false" });
+        deliver({ response: first });
+        deliver({ response: first });
+        deliver({ response: second });
+        await flushPromises();
+
+        expect(isSettled()).toBe(true);
+        expect(await result).toBe(outcome === "hides" ? undefined : activity);
+        expectWaitEnded(`outcome: response, response: ${first}, attempts: 1, waitMs: 0`);
         expectCleanedUp();
     });
 });
