@@ -87,7 +87,8 @@ import { handleChatDisconnect } from "../common/chatDisconnectHelper";
 import { initCallingSdk } from "../common/initCallingSdk";
 import { initConfirmationPropsComposer } from "../common/initConfirmationPropsComposer";
 import { initWebChatComposer } from "../common/initWebChatComposer";
-import { chatKey, registerBroadcastServiceForStorage } from "../../../common/storage/default/defaultCacheManager";
+import { chatKeys } from "../../../common/storage/default/chatKeys";
+import { registerBroadcastServiceForStorage } from "../../../common/storage/default/defaultCacheManager";
 import { setPostChatContextAndLoadSurvey } from "../common/setPostChatContextAndLoadSurvey";
 import { shouldLoadPersistentChatHistory } from "../common/liveChatConfigUtils";
 import { startProactiveChat } from "../common/startProactiveChat";
@@ -152,7 +153,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const callInProgress = useRef<boolean>(false);
     const saveRestore = useRef<ReturnType<typeof registerBroadcastServiceForStorage>>();
     const pendingRestoreEvent = useRef<ICustomEvent>();
-    const invalidatedChatId = useRef<string>();
+    const invalidatedChatIds = useRef<string[]>();
     let optionalParams: StartChatOptionalParams;
     let activeCachedChatExist = false;
 
@@ -186,7 +187,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 //Check if conversation state is not in wrapup or closed state
                 isChatValid = await checkIfConversationStillValid(facadeChatSDK, dispatch, state, () => {
                     // React can publish cleanup after the restore record is gone.
-                    invalidatedChatId.current = chatKey(state);
+                    invalidatedChatIds.current = chatKeys(state);
                 });
                 if (isChatValid === true) {
                     const reconnectTriggered = await isReconnectTriggered(facadeChatSDK, props, dispatch, setAdapter, initStartChat, state);
@@ -240,9 +241,18 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         } else {
             const store = props.contextDataStore;
             DataStoreManager.clientDataStore = store;
+            let previous = chatKeys(state)[0];
             saveRestore.current = message => {
                 try {
+                    const raw = store.getData(widgetCacheId);
+                    const current = raw ? chatKeys(JSON.parse(raw))[0] : undefined;
+                    const next = chatKeys(message.payload)[0];
+                    // Another writer can reset or replace the chat while this tab is restoring it.
+                    if (current !== previous && current !== next) {
+                        return message;
+                    }
                     store.setData(widgetCacheId, JSON.stringify(message.payload));
+                    previous = next;
                 } catch (error) {
                     TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
                         Event: TelemetryEvent.ClientDataStoreProviderFailed,
@@ -783,11 +793,11 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 : !isUndefinedOrEmpty(domainStates.liveChatContext));
 
         if (restore?.fromAnotherTab || domainStates.liveChatContext || appStates.conversationState === ConversationState.Active) {
-            invalidatedChatId.current = undefined;
+            invalidatedChatIds.current = undefined;
         }
         const message = {
             eventName: widgetStateEventId,
-            ...(invalidatedChatId.current && { discardedIds: [invalidatedChatId.current] }),
+            ...(invalidatedChatIds.current?.length && { discardedIds: invalidatedChatIds.current }),
             payload: loading && restore?.fromAnotherTab && !restore.discarded ? restore.saved : {
                 ...state,
                 appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates

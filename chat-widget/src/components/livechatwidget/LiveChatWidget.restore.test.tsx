@@ -265,6 +265,55 @@ describe("cached chat restore on reload", () => {
         }
     });
 
+    it.each([LiveWorkItemState.Closed, LiveWorkItemState.WrapUp])("keeps a visibility disconnect during and after a late restore (%s)", async status => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Closed, undefined, { widgetId: `visibility-${status}` });
+        const widget = render(<LiveChatWidget {...props} />);
+        const saved = read();
+        saved.appStates.conversationState = ConversationState.Active;
+        saved.domainStates.liveChatContext = liveChatContext;
+        defaultClientDataStoreProvider(30).setData(key, JSON.stringify(saved));
+        let finishAdapter!: () => void;
+        sdk.startChat.mockResolvedValueOnce(undefined);
+        sdk.createChatAdapter.mockReturnValueOnce(new Promise<void>(resolve => { finishAdapter = resolve; }));
+        fireEvent.click(widget.getByText("Start"));
+        await waitFor(() => expect(sdk.createChatAdapter).toHaveBeenCalled());
+        sdk.getConversationDetails.mockResolvedValue({ state: status });
+        await act(async () => {
+            BroadcastService.postMessage({ eventName: BroadcastEvent.HideChatVisibilityChangeEvent, payload: { isChatHidden: false } });
+        });
+        expect(sdk.getConversationDetails).toHaveBeenCalled();
+        const pending = read();
+        await act(async () => { finishAdapter(); });
+        expect(sdk.getChatToken).toHaveBeenCalled();
+        expect([pending, read()].map(s => s.appStates.chatDisconnectEventReceived)).toEqual([true, true]);
+    });
+
+    it.each(["reset", "replacement", "cleanup"])("does not republish an authenticated chat after another writer saves a %s to the supplied store", async phase => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `shared-${phase}` });
+        const saved = read();
+        saved.appStates.isUserAuthenticated = true;
+        const cache = new Map([[key, JSON.stringify(saved)]]);
+        const contextDataStore = {
+            getData: (id: string) => cache.get(id),
+            setData: (id: string, value: string) => cache.set(id, value),
+            removeData: (id: string) => cache.delete(id)
+        };
+        sdk.getConversationDetails.mockReturnValue(new Promise(() => undefined));
+        render(<LiveChatWidget {...props} contextDataStore={contextDataStore} />);
+        await waitFor(() => expect(sdk.getConversationDetails).toHaveBeenCalled());
+        const current = read();
+        current.appStates.conversationState = phase === "replacement" ? ConversationState.Active : ConversationState.Loading;
+        current.domainStates.liveChatContext = phase === "replacement" ? { requestId: "new" } : undefined;
+        if (phase === "cleanup") {
+            current.domainStates.chatToken = liveChatContext.chatToken;
+        }
+        cache.set(key, JSON.stringify(current));
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } }));
+        const reload = getLiveChatWidgetContextInitialState({ ...props, contextDataStore });
+        expect(reload.domainStates.liveChatContext).toEqual(current.domainStates.liveChatContext);
+        expect(reload.appStates.isUserAuthenticated).toBe(false);
+    });
+
     it("writes sign-out and replacement to the supplied store before SDK calls without broadcast delivery", async () => {
         const { sdk, props, key, read, post } = setup(false, ConversationState.Closed, undefined, { signedOut: true });
         const saved = read();
@@ -433,6 +482,97 @@ describe("cached chat restore on reload", () => {
         expect(localStorage.getItem(key)).toBeNull();
         BroadcastService.getAnyMessage().next(event);
         expect(defaultClientDataStoreProvider(30).getData(key)).toBe(JSON.stringify(payload));
+    });
+
+    it.each(["token", "reconnect"])("rejects a delayed %s-only snapshot after discarding a full context", identity => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { popoutReconnectId: "old" });
+        const old = read();
+        const partial = read();
+        partial.domainStates.liveChatContext = undefined;
+        partial.domainStates.chatToken = identity === "token" ? liveChatContext.chatToken : undefined;
+        partial.appStates.reconnectId = identity === "reconnect" ? "old" : undefined;
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        replacement.appStates.reconnectId = undefined;
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        save({ eventName: key, payload: replacement }, old);
+        BroadcastService.getAnyMessage().next({ eventName: key, payload: partial });
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+    });
+
+    it.each(["base", "checkpoint"])("preserves a replacement when another tab interrupts a reset at the %s write", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext);
+        const old = read();
+        const reset = read();
+        reset.domainStates.liveChatContext = undefined;
+        reset.appStates.conversationState = ConversationState.Loading;
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new" };
+        const first = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const write = Storage.prototype.setItem;
+        let interrupted = false;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (!interrupted && name === (phase === "base" ? key : `${key}:checkpoint`)) {
+                interrupted = true;
+                other({ eventName: key, payload: reset }, old);
+                other({ eventName: key, payload: replacement }, old);
+            }
+            write.call(this, name, value);
+        });
+        first({ eventName: key, payload: reset }, old);
+        expect(interrupted).toBe(true);
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+        BroadcastService.getAnyMessage().next({ eventName: key, payload: old });
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+    });
+
+    it("preserves a legacy writer's new chat on a late reset for the previous chat", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext);
+        const old = read();
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new" };
+        localStorage.setItem(key, JSON.stringify({ expiry: Date.now() + 60000, data: JSON.stringify(replacement) }));
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const reset = read();
+        reset.domainStates.liveChatContext = undefined;
+        reset.appStates.conversationState = ConversationState.Loading;
+        save({ eventName: key, payload: reset }, old);
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+    });
+
+    it("keeps a replacement readable by a legacy bundle after sign-out", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext);
+        const old = read();
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new" };
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        save({ eventName: key, payload: replacement }, old);
+        const legacy = JSON.parse(localStorage.getItem(key) ?? "null");
+        expect(legacy?.expiry).toBeGreaterThan(Date.now());
+        expect(JSON.parse(legacy.data).domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+        replacement.appStates.isMinimized = true;
+        localStorage.setItem(key, JSON.stringify({ expiry: legacy.expiry, data: JSON.stringify(replacement) }));
+        expect(read().appStates.isMinimized).toBe(true);
+    });
+
+    it("reads the replacement if its cache slot changes during reload", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext);
+        const old = read();
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new" };
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const get = Storage.prototype.getItem;
+        let interrupted = false;
+        jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
+            if (!interrupted && name === key) {
+                interrupted = true;
+                save({ eventName: key, payload: replacement }, old);
+            }
+            return get.call(this, name);
+        });
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+        expect(interrupted).toBe(true);
     });
 
     it.each(["reset", "replacement"])("rejects an old write that overlaps a %s in another tab", phase => {

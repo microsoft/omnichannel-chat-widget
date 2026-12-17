@@ -31,5 +31,8 @@ export const trackRestoreAction = (facade: FacadeChatSDK, { type, payload }: ILi
         case LiveChatWidgetActionType.SET_USER_AUTHENTICATED:
             restore.saved = { ...saved, appStates: { ...saved.appStates, isUserAuthenticated: payload } };
             break;
+        case LiveChatWidgetActionType.SET_CHAT_DISCONNECT_EVENT_RECEIVED:
+            restore.saved = { ...saved, appStates: { ...saved.appStates, chatDisconnectEventReceived: payload } };
+            break;
     }
 };
