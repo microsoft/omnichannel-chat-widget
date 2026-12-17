@@ -196,7 +196,7 @@ What the customer sees:
 Limitations:
 
 - Without a registered callback, the widget waits about 3 seconds by default before it shows the card. That's about 1 second longer than before, because the earlier wait of about 2 seconds was a bug.
-- The host's reply isn't tied to a specific card. A result the host stored earlier (for example, for a previous sign-in card) can answer a new card at once.
+- The host's reply isn't tied to a specific card. Live chat widget 2.0 hosts that send `functionIsSet` clear their stored result when a new sign-in card arrives, but a late answer for the previous card can still answer the new one. Older hosts don't clear it, so a result stored for a previous card can answer a new card at once.
 - Requests and replies travel over the widget's broadcast channel, so another tab with the same widget can also reply.
 
 `fallbackShowSignInCard` changes only what happens when the host doesn't answer in time. It isn't a substitute for a working `setBotAuthTokenProvider` callback. If you set it to `false` and the callback fails for a customer who isn't signed in, that customer doesn't see the card and can't sign in.
