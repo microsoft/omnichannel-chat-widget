@@ -17,13 +17,13 @@ This release builds and tests with React 18. Install React and ReactDOM in the a
 For a production application, pin the exact stable package version:
 
 ```bash
-npm install --save-exact @microsoft/omnichannel-chat-components@1.2.0 react@18 react-dom@18
+npm install --save-exact @microsoft/omnichannel-chat-components@1.2.1 react@18 react-dom@18
 ```
 
 You can also use Yarn:
 
 ```bash
-yarn add --exact @microsoft/omnichannel-chat-components@1.2.0 react@18 react-dom@18
+yarn add --exact @microsoft/omnichannel-chat-components@1.2.1 react@18 react-dom@18
 ```
 
 The package installs Fluent UI version 8 and its other runtime dependencies.
@@ -128,7 +128,7 @@ yarn test:visual --forceExit
 
 Official Chat Components tags use `c-v<version>`. Starting with `c-v1.2.0`, each tag publishes the same tarball to npm and GitHub.
 
-`1.2.0` was released on 2026-08-18. Official support ends on 2027-08-18. See the [root support table](https://github.com/microsoft/omnichannel-chat-widget#chat-components).
+`1.2.1` was released on 2026-12-16. Official support ends on 2027-12-16. See the [root support table](https://github.com/microsoft/omnichannel-chat-widget#chat-components).
 
 ## Support and security
 

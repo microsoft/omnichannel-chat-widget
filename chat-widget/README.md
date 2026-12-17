@@ -51,13 +51,13 @@ yarn add @microsoft/omnichannel-chat-components
 
 This package requires Node.js `>=22.12.0` for consumer builds. Node 20 is not supported.
 
-For a production application, pin the exact stable versions:
+For a production application, pin these exact versions. The widget and components versions are stable. Chat Widget 2.0.2 depends on the prerelease SDK build `2.0.2-main.355218f`, so pin that SDK version until a stable SDK release replaces it.
 
 ```bash
-npm install --save-exact @microsoft/omnichannel-chat-widget@2.0.1 @microsoft/omnichannel-chat-components@1.2.0 @microsoft/omnichannel-chat-sdk@2.0.1
+npm install --save-exact @microsoft/omnichannel-chat-widget@2.0.2 @microsoft/omnichannel-chat-components@1.2.1 @microsoft/omnichannel-chat-sdk@2.0.2-main.355218f
 ```
 
-`2.0.1` release date is 2026-10-05. Official support ends on 2027-10-05. See the [root support table](https://github.com/microsoft/omnichannel-chat-widget#chat-widget).
+`2.0.2` release date is 2026-12-16. Official support ends on 2027-12-16. See the [root support table](https://github.com/microsoft/omnichannel-chat-widget#chat-widget).
 
 _**Known issue:**_ Chat SDK versions earlier than `1.11.6` can start duplicate conversations when `startChat()` is called again before the previous call is complete. Chat Widget `1.8.1` and earlier can use these versions. Upgrade the Chat SDK to `1.11.8` or later. See [Duplicate conversations with Chat SDK versions before 1.11.6](https://github.com/microsoft/omnichannel-chat-widget/blob/main/docs/KNOWN_ISSUE_CONCURRENT_STARTCHAT.md).
 

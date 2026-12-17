@@ -6,10 +6,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-16
+
 ### Added
 - [Docs] Document `webChatContainerProps.botAuthConfig.fallbackShowSignInCard` in the README and the `IBotAuthConfig` table: what the widget does with a bot sign-in card when the host's `setBotAuthTokenProvider` callback doesn't answer in time, and how to troubleshoot an unexpected sign-in card. (AB#6761551)
 
 ### Changed
+- Pin `@microsoft/omnichannel-chat-components` to `1.2.1` to include the `decodeComponentString` fix.
+- Main prereleases use `next` for both packages. Stable tags retain `latest`, and Chat Widget hotfix branches retain `hotfix`.
 - Updated `@microsoft/omnichannel-chat-sdk` to the published `2.0.2-main.355218f` in the widget and automation tests. When SDK token recovery is enabled, rejected ACS polling and realtime notification requests share bounded credential renewal and replay. The widget consumes renewal notifications to keep the same active chat's token and existing saved context current for reload. This also retains the ended chat's session key for transcript and email calls after `endChat`, restores the session key for authenticated persistent chat after reload, and handles a failed voice/video call-ended request. (AB#6773561, AB#6807827)
 - Remove the unused direct `sanitize-html` dependency, previously pinned at `2.17.7` (GHSA-x3q4-9hxx-gx8m, GHSA-374f-7chj-9948, GHSA-cv27-6wvh-8x7j). No widget code imports it, and `botframework-webchat` uses its own pinned `sanitize-html@2.14.0`. Apps that import `sanitize-html` must declare it themselves instead of relying on this package to install it.
 - Add cross-repository local development guidance for GitHub Copilot (`.github/instructions/lcw-local-dev.instructions.md`).
@@ -18,6 +22,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 - [Bug] The sign-in card no longer appears for a customer whose SSO succeeded when the host's result is ready late in the wait. `fetchBotAuthConfig` polls the host with the existing untagged `BotAuthConfigRequest` every `fetchBotAuthConfigRetryInterval`, and the first `true` or `false` reply ends the wait at once (`undefined`, `null` and other values are ignored; later replies can't change the result). With default timing, it sends one final request when the last interval ends and waits up to 100 ms for that reply, so a result the host stored during the last interval is still read. The default wait is about 3 seconds, or about 6 seconds when the host reports a registered `setBotAuthTokenProvider` callback (`functionIsSet: true`), to cover SSO token exchanges measured at 2.6-4.9 seconds; slower exchanges still end in `fallbackShowSignInCard`. If `fetchBotAuthConfigRetries` or `fetchBotAuthConfigRetryInterval` is set, the wait is at most retries × interval, with no extension or final request. Without a registered callback, a sign-in card now waits about 3 seconds before it shows, about 1 second longer than the previous wait of about 2 seconds, which was an off-by-one bug. The host's reply isn't tied to a card, so a result it stored earlier can answer a new card, and another tab with the same widget can reply. The widget uses one `BotAuthConfigResponse` subscription per card and always unsubscribes and clears its timer when the wait ends. Telemetry records the attempts, the elapsed wait, whether the extended wait was used, and the response value. (AB#6698574)
 - [Bug] Closing an active persistent chat in v2 now minimizes the widget without ending the conversation (previously Close ended it when no post-chat survey was configured) or tearing down the adapter. Ordinary embedded hosts receive the minimize signal (`lcw:onMinimize`) rather than terminal-close signals (`lcw:onClose`/`lcw:closeChat`), and other tabs stay open. Hosts with `hideStartChatButton` also receive `CloseChat` (in the LCW v2 script, this raises `lcw:closeChat`) in addition to `lcw:onMinimize`, so they can close a popout window; the conversation stays open. Close-button telemetry retains the Close action with `PersistentCloseMinimized: true` and `ConversationEnded: false` on completion, without a conversation-end stage; only the minimize control logs a Minimize action. Use current lifecycle state, ignore v3-only customer-End settings, discard stale live-chat confirmations, and preserve existing terminal cleanup and programmatic End behavior. (Related: AB#6841396)
+- [Bug] Remove telemetry listeners and loggers when their widget unmounts, preventing repeated failure records after remounts. Telemetry posted just before or during unmount (including child cleanup events) is delivered on a best-effort basis before the last widget's loggers are released; events still in the retry queue, or not delivered within the 5-second fallback, can be dropped. (AB#6849312, AB#6857338)
 - [Bug 6667146] Emit recovery-eligibility decision fields as explicit scalar Aria properties while retaining the legacy `CustomProperties` payload, so production queries can distinguish cached `Loading`, missing-context, reconnect, and active-context decisions.
 - [Bug] When the SDK supports `onChatTokenRenewed`, refresh the active widget's existing live-chat context and cached chat token through its existing reducer and state publisher, including renewals received while restoring that same saved session. Persistent chat also refreshes its cached token without creating a live-chat context or changing its reconnect path. Ignore snapshots from ended/replaced sessions and older overlapping renewals; unsubscribe on widget teardown or facade replacement. Older SDKs remain supported without notifications. Cache format, widget scope, reconnect IDs and expiry policy are unchanged. (AB#6773561)
 - [Bug] Overlapping start chat calls for the same widget (chat button, `BroadcastEvent.StartChat`, proactive chat, pre-chat submit, reconnect) no longer create two conversations. `prepareStartChat` and `initStartChat` now use per-widget locks and drop concurrent calls, the chat button ignores clicks while a start is in progress, and `chatSDKStateCleanUp` disconnects and clears the previous `conversation`. Dropped calls are logged as `ConcurrentStartChatRejected`. (AB#6114594)
@@ -29,7 +34,11 @@ All notable changes to this project will be documented in this file.
 - [A11Y] Announce the text of incoming Adaptive Cards that have no `speak` property. Screen readers previously announced only "A card". (AB#6685673)
 
 ### Security
+- Update transitive dependencies in the repository lockfiles and `resolutions` that Dependabot flags (consumers of the published package keep their own resolution; for example `botframework-webchat` still pins `katex` 0.16.21): `follow-redirects` 1.16.3, `source-map-js` 1.3.0 (chat-widget and chat-components) and `katex` 0.18.2 (runtime), and `fast-uri`, `proxy-addr`, `qs`, `shell-quote`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages (dev only). No source change.
+- Run widget PR code with read-only permissions; changelog feedback uses trusted API-only reporting without checking out PR code.
+- Build and pack both packages in read-only jobs without persisted checkout credentials. Separate checkout-free jobs publish tarballs with lifecycle scripts disabled.
 - Pin workflow actions to commit SHAs and add a seven-day Dependabot cooldown for GitHub Actions.
+- Pin the issue-to-ADO sync action to the `v2.5` commit SHA instead of the mutable `master` branch ref (upstream renamed it to `main`).
 - Retain reviewed audit-only finding GHSA-238p-pmpm-9mq7 (low) for the required WebChat hotfix's pinned `katex@0.16.21`.
 - Retain reviewed audit-only finding GHSA-c6wh-w8c3-cv3g (medium; fixed only in `glob@14.0.6`) for `glob@7.2.3`, reached only through `rimraf@3` in the Node-only `async-disk-cache` of the required WebChat hotfix's nested `microsoft-cognitiveservices-speech-sdk@1.17.0`.
 - Pin `dompurify` to `3.5.0` (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q, GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr, GHSA-c6gr-qvv4-5v3f). Retain reviewed audit-only findings for the required WebChat hotfix's nested `sanitize-html@2.14.0` (GHSA-x3q4-9hxx-gx8m, GHSA-cv27-6wvh-8x7j) and `markdown-it@13.0.2` (GHSA-r7fv-28h4-cvq7, GHSA-vfgh-jcmw-g37q).
@@ -762,8 +771,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-16
+
+### Changed
+- Main prereleases use `next`. Stable tags retain `latest`.
+
 ### Security
+- Update dev-only transitive dependencies in the repository lockfile that Dependabot flags: `fast-uri`, `source-map-js` 1.3.0 (reached only through the `postcss` devDependency, not shipped at runtime), `proxy-addr`, `qs`, `cross-spawn` 7.1.2, `terser` 5.51.4, `postcss-selector-parser` and the OpenTelemetry `instrumentation-http`/`-mysql`/`-pg` packages. No source change.
+- Build and pack in a read-only job without persisted checkout credentials. A separate checkout-free job publishes the tarball with lifecycle scripts disabled.
 - Pin `postcss` to `8.5.19` (CVE-2026-69153) and resolve nested `nanoid@3.3.18` (CVE-2026-67213 / CVE-2026-67214).
+- `decodeComponentString` now rebuilds only plain HTML elements and fragments, and drops custom elements, `is` props, `svg` and `math` namespace roots, script, style, template, noscript and form tags, `dangerouslySetInnerHTML`, `innerHTML` / `outerHTML` props, `on*` props, and `javascript:` / `vbscript:` URLs from encoded component strings (CWE-502).
 
 ## [1.2.0] - 2026-08-18
 

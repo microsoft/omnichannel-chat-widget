@@ -22,8 +22,24 @@ enum AllowedKeys {
 }
 
 let initializationPromise: Promise<void> | null = null;
+let activeLoggers = 0;
+let pendingLogs = 0;
+
+const unloadIfIdle = () => {
+    if (activeLoggers !== 0 || pendingLogs !== 0) return;
+    try {
+        window.appInsights?.unload();
+    } catch (error) {
+        console.error("Error unloading Application Insights:", error);
+    } finally {
+        window.appInsights = null;
+        initializationPromise = null;
+    }
+};
 
 export const appInsightsLogger = (appInsightsKey: string): IChatSDKLogger => {
+    activeLoggers++;
+    let disposed = false;
 
     const isValidKey = (key: string): boolean => {
         const INSTRUMENTATION_KEY_PATTERN = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -85,6 +101,8 @@ export const appInsightsLogger = (appInsightsKey: string): IChatSDKLogger => {
     const aiLogger: IChatSDKLogger = {
         type: "appInsightsLogger",
         log: async (logLevel: LogLevel, telemetryInput: TelemetryInput): Promise<void> => {
+            if (disposed) return;
+            pendingLogs++;
             try {
                 const _logger = await logger();
                 if (!_logger) return;
@@ -98,13 +116,16 @@ export const appInsightsLogger = (appInsightsKey: string): IChatSDKLogger => {
                 }
             } catch (error) {
                 console.error("Error in logging telemetry to Application Insights:", error);
+            } finally {
+                pendingLogs--;
+                unloadIfIdle();
             }
         },
         dispose: () => {
-            if (window.appInsights) {
-                window.appInsights.unload(); //flush and unload
-                window.appInsights = null;
-            }
+            if (disposed) return;
+            disposed = true;
+            activeLoggers--;
+            unloadIfIdle();
         }
     };
 
