@@ -6,7 +6,7 @@ import { IStackStyles, Stack } from "@fluentui/react";
 import React, { Dispatch, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { chatSDKStateCleanUp, endChat, endChatStateCleanUp, prepareEndChat } from "../common/endChat";
-import { checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
+import { cachedChatRestores, checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
 import {
     createTimer,
     getBroadcastChannelName,
@@ -149,7 +149,6 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     let widgetStateEventId = "";
     const lastLWICheckTimeRef = useRef<number>(0);
     const callInProgress = useRef<boolean>(false);
-    const restoringChat = useRef<ILiveChatWidgetContext>();
     const saveRestore = useRef<ReturnType<typeof registerBroadcastServiceForStorage>>();
     const pendingRestoreEvent = useRef<ICustomEvent>();
     let optionalParams: StartChatOptionalParams;
@@ -176,7 +175,9 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         let isChatValid = false;
         //Start a chat from cache/reconnectid
         if (activeCachedChatExist === true) {
-            restoringChat.current = state.appStates.conversationState === ConversationState.Active ? state : undefined;
+            if (state.appStates.conversationState === ConversationState.Active) {
+                cachedChatRestores.set(facadeChatSDK, { saved: state });
+            }
             try {
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
 
@@ -190,7 +191,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                     return;
                 }
             } finally {
-                restoringChat.current = undefined;
+                cachedChatRestores.delete(facadeChatSDK);
             }
 
             BroadcastService.postMessage({
@@ -753,27 +754,30 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         widgetStateEventId = getWidgetCacheIdfromProps(props);
 
         // Keep the UI loading, but publish the latest restorable state until the adapter is ready.
-        const saved = restoringChat.current;
+        const restore = cachedChatRestores.get(facadeChatSDK);
+        const saved = restore?.saved;
         const { appStates, domainStates } = state;
-        const canRestore = saved && appStates.conversationState === ConversationState.Loading &&
-            !appStates.startChatFailed && appStates.conversationEndedBy === ConversationEndEntity.NotSet &&
+        const loading = appStates.conversationState === ConversationState.Loading &&
+            !appStates.startChatFailed && appStates.conversationEndedBy === ConversationEndEntity.NotSet;
+        const canRestore = saved && loading &&
             (domainStates.liveChatContext === saved.domainStates.liveChatContext
                 ? !saved.appStates.reconnectId || appStates.reconnectId
                 : !isUndefinedOrEmpty(domainStates.liveChatContext));
 
         const message = {
             eventName: widgetStateEventId,
-            payload: {
+            // A late restore has not applied the other tab's state to this widget yet.
+            payload: loading && restore?.fromAnotherTab && !restore.discarded ? restore.saved : {
                 ...state,
                 appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
             }
         };
-        return saved && saveRestore.current ? saveRestore.current(message) : message;
+        return restore && saveRestore.current ? saveRestore.current(message, restore.discarded ? saved : undefined) : message;
     };
 
     // Legacy React roots defer passive effects even after flushSync. Save before the next SDK call.
     useLayoutEffect(() => {
-        if (restoringChat.current && saveRestore.current) {
+        if (cachedChatRestores.has(facadeChatSDK) && saveRestore.current) {
             pendingRestoreEvent.current = prepareWidgetStateChange();
         }
     }, [state]);

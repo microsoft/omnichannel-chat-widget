@@ -56,6 +56,13 @@ interface IStartChatGuard {
 const prepareStartChatGuards = new WeakMap<object, IStartChatGuard>();
 const initStartChatGuards = new WeakMap<object, IStartChatGuard>();
 
+// A chat can be found at mount, on a later start, or when the pre-chat survey is submitted.
+export const cachedChatRestores = new WeakMap<FacadeChatSDK, {
+    saved: ILiveChatWidgetContext;
+    fromAnotherTab?: boolean;
+    discarded?: boolean;
+}>();
+
 // Fallback owner used only when no FacadeChatSDK instance is available to key on, so the guard
 // degrades to the module wide behaviour instead of disappearing altogether.
 const unkeyedGuardOwner = {};
@@ -244,6 +251,11 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     }
 
     try {
+        if (persistedState?.appStates?.conversationState === ConversationState.Active && params?.liveChatContext) {
+            cachedChatRestores.set(facadeChatSDK, { saved: persistedState, fromAnotherTab: true });
+            dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
+        }
+
         // Clear disconnect state on start chat
         state?.appStates?.chatDisconnectEventReceived && dispatch({ type: LiveChatWidgetActionType.SET_CHAT_DISCONNECT_EVENT_RECEIVED, payload: false });
 
@@ -299,6 +311,10 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             if (startChatOptionalParams.wasAuthenticated && (params?.liveChatContext || params?.reconnectId)) {
                 await facadeChatSDK.startChat(startChatOptionalParams, () => {
                     reconnectDiscarded = true;
+                    const restore = cachedChatRestores.get(facadeChatSDK);
+                    if (restore) {
+                        restore.discarded = true;
+                    }
                     // Commit the reset before the SDK starts a different chat.
                     flushSync(() => {
                         dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
@@ -382,6 +398,10 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     } catch (ex) {
         handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful);
         return false;
+    } finally {
+        if (persistedState) {
+            cachedChatRestores.delete(facadeChatSDK);
+        }
     }
 };
 
@@ -410,7 +430,6 @@ const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatS
     if (persistedState &&
         !isUndefinedOrEmpty(persistedState?.domainStates?.liveChatContext) &&
         persistedState?.appStates?.conversationState === ConversationState.Active) {
-        dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
         const optionalParams = { liveChatContext: persistedState?.domainStates?.liveChatContext };
         await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState);
         return true;

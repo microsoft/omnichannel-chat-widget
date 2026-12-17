@@ -1,7 +1,9 @@
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import type { ICustomEvent } from "@microsoft/omnichannel-chat-components/lib/types/interfaces/ICustomEvent";
+import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
+import { Md5 } from "md5-typescript";
 import { StorageType } from "../../Constants";
-import { defaultClientDataStoreProvider, isCookieAllowed } from "./defaultClientDataStoreProvider";
+import { defaultClientDataStoreProvider } from "./defaultClientDataStoreProvider";
 import { newGuid } from "../../utils";
 
 export class defaultCacheManager {
@@ -10,13 +12,20 @@ export class defaultCacheManager {
 }
 
 let sessionWriterId: string | undefined;
-type RestoreEvent = ICustomEvent & { restoreWriterId?: string };
+type RestoreEvent = ICustomEvent & { restoreWriterId?: string; discardedId?: string };
+
+const chatKey = (state?: ILiveChatWidgetContext) => {
+    const context = state?.domainStates?.liveChatContext;
+    const id = context?.requestId || context?.chatToken?.chatId || state?.domainStates?.chatToken?.chatId || state?.appStates?.reconnectId;
+    return id ? Md5.init(id) : undefined;
+};
 
 export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInMins: number, storageType: StorageType) => {
-    const save = (message: ICustomEvent) => {
+    const save = (message: RestoreEvent, direct = false) => {
         try {
-            defaultClientDataStoreProvider(ttlInMins, storageType).setData(widgetCacheId, JSON.stringify(message.payload));
-            return true;
+            return defaultClientDataStoreProvider(ttlInMins, storageType).setData(widgetCacheId, JSON.stringify(message.payload), {
+                id: chatKey(message.payload), discardedId: message.discardedId, direct
+            });
         } catch (error) {
             console.error("Error in setting data to localstorage", error);
             return false;
@@ -31,11 +40,12 @@ export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInM
         }
     });
 
-    return (message: ICustomEvent): RestoreEvent => {
+    return (message: ICustomEvent, discarded?: ILiveChatWidgetContext): RestoreEvent => {
         // The page can unload before delivery. Do not let an older echo overwrite this snapshot.
-        if (message.eventName !== widgetCacheId || !isCookieAllowed() || !save(message)) {
+        if (message.eventName !== widgetCacheId) {
             return message;
         }
-        return { ...message, restoreWriterId: writerId() };
+        const event = discarded ? { ...message, discardedId: chatKey(discarded) } : message;
+        return save(event, true) ? { ...event, restoreWriterId: writerId() } : event;
     };
 };

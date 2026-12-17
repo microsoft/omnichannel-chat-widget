@@ -126,8 +126,6 @@ export const PreChatSurveyPaneStateful = (props: IPreChatSurveyPaneStatefulParam
                     ConversationStage: ConversationStage.Initialization
                 }
             });
-            dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
-
             try {
                 const widgetInstanceId = getWidgetCacheId(state.domainStates?.telemetryInternalData?.orgId ?? "",
                     state.domainStates.telemetryInternalData?.widgetId ?? "", state.domainStates.widgetInstanceId ?? "");
@@ -143,6 +141,7 @@ export const PreChatSurveyPaneStateful = (props: IPreChatSurveyPaneStatefulParam
 
                     await initStartChat(optionalParams, persistedState);
                 } else {
+                    dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
                     const prechatResponseValues = extractPreChatSurveyResponseValues(state.domainStates.preChatSurveyResponse, values);
 
                     optionalParams = {

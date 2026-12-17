@@ -1,17 +1,22 @@
 import React from "react";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
 import { E2VVOptions, LiveWorkItemState, StorageType } from "../../common/Constants";
 import { BroadcastEvent } from "../../common/telemetry/TelemetryConstants";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
+import { registerBroadcastServiceForStorage } from "../../common/storage/default/defaultCacheManager";
 import { getWidgetCacheIdfromProps } from "../../common/utils";
 import { ConversationState } from "../../contexts/common/ConversationState";
 import { getLiveChatWidgetContextInitialState } from "../../contexts/common/LiveChatWidgetContextInitialState";
 import LiveChatWidget from "./LiveChatWidget";
 
-jest.mock("@microsoft/omnichannel-chat-sdk", () => ({ OmnichannelChatSDK: jest.fn(), ChatSDKError: class extends Error {} }));
-jest.mock("botframework-webchat", () => ({ Components: { Composer: () => null } }));
+jest.mock("@microsoft/omnichannel-chat-sdk", () => ({ OmnichannelChatSDK: jest.fn(), ChatSDKError: class extends Error {}, uuidv4: () => "fresh" }));
+jest.mock("@microsoft/omnichannel-chat-components", () => Object.create(jest.requireActual("@microsoft/omnichannel-chat-components"), {
+    ChatButton: { value: ({ controlProps }: { controlProps: { onClick: () => void } }) => <button onClick={controlProps.onClick}>Start</button> },
+    PreChatSurveyPane: { value: ({ controlProps }: { controlProps: { onSubmit: (values: []) => void } }) => <button onClick={() => controlProps.onSubmit([])}>Submit</button> }
+}));
+jest.mock("botframework-webchat", () => ({ Components: { Composer: ({ children }: React.PropsWithChildren) => children } }));
 jest.mock("./common/initWebChatComposer", () => ({ initWebChatComposer: jest.fn() }));
 jest.mock("./common/registerTelemetryLoggers", () => ({ registerTelemetryLoggers: jest.fn() }));
 jest.mock("./common/createInternetConnectionChangeHandler", () => ({ createInternetConnectionChangeHandler: jest.fn() }));
@@ -28,6 +33,7 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
         omnichannelConfig: config,
         getConversationDetails: jest.fn(),
         getChatReconnectContext: jest.fn(),
+        getPreChatSurvey: jest.fn(),
         startChat: jest.fn(() => new Promise<void>(() => undefined)),
         getCurrentLiveChatContext: jest.fn(),
         createChatAdapter: jest.fn(() => new Promise(() => undefined)),
@@ -48,7 +54,8 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
                 msdyn_enablechatreconnect: String(autoReconnect)
             }
         },
-        controlProps: { skipBroadcastChannelInit: true, hideStartChatButton: !!popoutReconnectId || autoReconnect, hideReconnectChatPane: autoReconnect },
+        controlProps: { skipBroadcastChannelInit: true, hideStartChatButton: !!popoutReconnectId || autoReconnect, hideReconnectChatPane: autoReconnect,
+            hideHeader: true, hideLoadingPane: true, hideWebChatContainer: true },
         telemetryConfig: { chatWidgetVersion: "test", chatComponentVersion: "test", OCChatSDKVersion: "test" }
     };
     const key = getWidgetCacheIdfromProps(props);
@@ -58,6 +65,7 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
     saved.appStates.reconnectId = popoutReconnectId;
     saved.appStates.isUserAuthenticated = signedOut;
     saved.domainStates.liveChatContext = context;
+    saved.domainStates.telemetryInternalData = { orgId: config.orgId, widgetId: config.widgetId };
     saved.appStates.unreadMessageCount = 3;
     defaultClientDataStoreProvider(30, useSessionStorage ? StorageType.sessionStorage : StorageType.localStorage).setData(key, JSON.stringify(saved));
     // Deliver broadcasts synchronously through the normal storage subscription.
@@ -134,6 +142,135 @@ describe("cached chat restore on reload", () => {
         const update = { eventName: key, payload: other, restoreWriterId: "other-tab" };
         act(() => messages.next(update));
         expect(read().domainStates.customContext).toEqual({ topic: "other" });
+    });
+
+    it.each([
+        { entry: "button", signedOut: false }, { entry: "prechat", signedOut: false },
+        { entry: "button", signedOut: true }, { entry: "prechat", signedOut: true }
+    ])("keeps only the resumable chat during adapter setup after mount (%j)", async ({ entry, signedOut }) => {
+        const { sdk, props, key, read, post } = setup(false, ConversationState.Closed, undefined, { signedOut });
+        const widget = render(<LiveChatWidget {...props} />);
+        if (entry === "prechat") {
+            sdk.getPreChatSurvey.mockResolvedValue(JSON.stringify({ type: "AdaptiveCard", body: [] }));
+            fireEvent.click(widget.getByText("Start"));
+            await widget.findByText("Submit");
+        }
+        const saved = read();
+        saved.appStates.conversationState = ConversationState.Active;
+        saved.appStates.isUserAuthenticated = signedOut;
+        saved.domainStates.liveChatContext = liveChatContext;
+        defaultClientDataStoreProvider(30).setData(key, JSON.stringify(saved));
+        const replacement = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        const expected = signedOut ? replacement : liveChatContext;
+        let atStart: ReturnType<typeof read> | undefined;
+        let atAdapter: ReturnType<typeof read> | undefined;
+        sdk.startChat.mockImplementationOnce(() => {
+            atStart = read();
+            return Promise.resolve();
+        });
+        sdk.getCurrentLiveChatContext.mockResolvedValue(replacement);
+        sdk.createChatAdapter.mockImplementationOnce(() => {
+            atAdapter = read();
+            return new Promise(() => undefined);
+        });
+        if (signedOut) {
+            post.mockImplementation(() => undefined);
+        }
+        fireEvent.click(widget.getByText(entry === "button" ? "Start" : "Submit"));
+        await waitFor(() => expect(sdk.createChatAdapter).toHaveBeenCalled());
+        expect(atStart?.domainStates.liveChatContext).toEqual(signedOut ? undefined : liveChatContext);
+        expect(atAdapter?.domainStates.liveChatContext).toEqual(expected);
+        widget.unmount();
+        expect(read().appStates.conversationState).toBe(ConversationState.Active);
+        expect(read().domainStates.liveChatContext).toEqual(expected);
+    });
+
+    it("ignores an open tab's untagged signed-out chat across reset and replacement delivery", async () => {
+        const { sdk, props, key, post, read } = setup(false, ConversationState.Active, liveChatContext, { signedOut: true });
+        const old = read();
+        const replacement = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        let finishStart!: () => void;
+        sdk.startChat.mockReturnValueOnce(new Promise<void>(resolve => { finishStart = resolve; }));
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getCurrentLiveChatContext.mockResolvedValue(replacement);
+        post.mockImplementation(() => undefined);
+        render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.startChat).toHaveBeenCalled());
+        const deliver = () => {
+            const updates = post.mock.calls.map(([message]) => message).filter(message => message.eventName === key);
+            BroadcastService.getAnyMessage().next({ eventName: key, payload: old });
+            BroadcastService.getAnyMessage().next(updates[updates.length - 1]);
+        };
+        act(deliver);
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        await act(async () => { finishStart(); });
+        act(deliver);
+        expect(read().domainStates.liveChatContext).toEqual(replacement);
+        const fresh = read();
+        fresh.appStates.isMinimized = true;
+        act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: fresh }));
+        expect(read().appStates.isMinimized).toBe(true);
+    });
+
+    it("queues a blocked restore write to the host before local delivery", () => {
+        const key = "host-restore";
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const parentPost = jest.spyOn(window.parent, "postMessage").mockImplementation(() => undefined);
+        jest.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
+        const payload = { appStates: { isUserAuthenticated: false }, domainStates: {} };
+        const event = save({ eventName: key, payload });
+        expect(parentPost).toHaveBeenCalledWith({ key, data: JSON.stringify(payload), type: "localStorage" }, "*");
+        expect(event.restoreWriterId).toBeUndefined();
+    });
+
+    it("retries only the latest chat with the host when browser storage is blocked", () => {
+        const { read } = setup(false, ConversationState.Active, liveChatContext);
+        const old = read();
+        const key = "host-replacement";
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const parentPost = jest.spyOn(window.parent, "postMessage").mockImplementation(() => undefined);
+        jest.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
+        const original = save({ eventName: key, payload: old });
+        const reset = save({ eventName: key, payload: { domainStates: {}, appStates: {} } }, old);
+        const replacement = { domainStates: { liveChatContext: { requestId: "replacement" } } };
+        const latest = save({ eventName: key, payload: replacement }, old);
+        parentPost.mockClear();
+        BroadcastService.getAnyMessage().next(original);
+        BroadcastService.getAnyMessage().next(reset);
+        BroadcastService.getAnyMessage().next(latest);
+        expect(parentPost).toHaveBeenCalledTimes(1);
+        expect(parentPost).toHaveBeenCalledWith({ key, data: JSON.stringify(replacement), type: "localStorage" }, "*");
+    });
+
+    it("retries a failed restore write when the broadcast reaches storage", () => {
+        const key = "quota-restore";
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const payload = { domainStates: { liveChatContext }, appStates: { conversationState: ConversationState.Active } };
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("quota"); });
+        const event = save({ eventName: key, payload });
+        expect(localStorage.getItem(key)).toBeNull();
+        BroadcastService.getAnyMessage().next(event);
+        expect(defaultClientDataStoreProvider(30).getData(key)).toBe(JSON.stringify(payload));
+    });
+
+    it.each([false, true])("does not retry a failed sign-out reset over a newer chat (direct: %s)", direct => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext);
+        const old = read();
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const reset = read();
+        reset.domainStates.liveChatContext = undefined;
+        reset.appStates.conversationState = ConversationState.Loading;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("quota"); });
+        const delayed = save({ eventName: key, payload: reset }, old);
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        if (direct) {
+            save({ eventName: key, payload: replacement }, old);
+        } else {
+            BroadcastService.getAnyMessage().next({ eventName: key, payload: replacement });
+        }
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
     });
 
     it.each([false, true])("invalidates the saved chat before the SDK starts a fresh chat on sign-out (legacyRoot: %s)", async legacyRoot => {
