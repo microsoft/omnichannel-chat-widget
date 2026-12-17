@@ -6,6 +6,7 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 export const cachedChatRestores = new WeakMap<FacadeChatSDK, {
     saved: ILiveChatWidgetContext;
     fromAnotherTab?: boolean;
+    cancelled?: boolean;
     discarded?: boolean;
     discardedReconnectId?: string;
 }>();
@@ -14,7 +15,7 @@ export const cachedChatRestores = new WeakMap<FacadeChatSDK, {
 // Track actions at dispatch time, including those batched with the final SET_WIDGET_STATE.
 export const trackRestoreAction = (facade: FacadeChatSDK, { type, payload }: ILiveChatWidgetAction) => {
     const restore = cachedChatRestores.get(facade);
-    if (!restore?.fromAnotherTab || restore.discarded) {
+    if (!restore?.fromAnotherTab || restore.discarded || restore.cancelled) {
         return;
     }
     const { saved } = restore;

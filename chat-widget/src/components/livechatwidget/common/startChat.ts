@@ -278,6 +278,10 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             // Set custom context params. Returned (not stored module-side) so that concurrent
             // widget instances cannot overwrite each other's custom context.
             const customContextParams = await setCustomContextParams(state, props);
+            const restore = cachedChatRestores.get(facadeChatSDK);
+            if (restore?.cancelled) {
+                return false;
+            }
             const defaultOptionalParams: StartChatOptionalParams = {
                 sendDefaultInitContext: true,
                 isProactiveChat: !!params?.isProactiveChat,
@@ -306,7 +310,6 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             if (startChatOptionalParams.wasAuthenticated && (params?.liveChatContext || params?.reconnectId)) {
                 await facadeChatSDK.startChat(startChatOptionalParams, () => {
                     reconnectDiscarded = true;
-                    const restore = cachedChatRestores.get(facadeChatSDK);
                     if (restore) {
                         restore.discarded = true;
                         restore.discardedReconnectId = params?.reconnectId;
@@ -322,6 +325,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                 });
             } else {
                 await facadeChatSDK.startChat(startChatOptionalParams);
+            }
+            if (restore?.cancelled) {
+                return false;
             }
             logStartChatComplete();
             isStartChatSuccessful = true;
@@ -339,6 +345,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                 }
             }
             await createAdapterAndSubscribe(facadeChatSDK, dispatch, setAdapter, startTime, props);
+            if (restore?.cancelled) {
+                return false;
+            }
 
         } catch (error) {
             checkContactIdError(error);
@@ -406,9 +415,19 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
 const createAdapterAndSubscribe = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, startTime: number,  props?: ILiveChatWidgetProps) => {
     // New adapter creation
     const newAdapter = await createAdapter(facadeChatSDK, props);
+    const restore = cachedChatRestores.get(facadeChatSDK);
+    if (restore?.cancelled) {
+        newAdapter?.end?.();
+        return;
+    }
     setAdapter(newAdapter);
 
     const chatToken = await facadeChatSDK?.getChatToken();
+    if (restore?.cancelled) {
+        newAdapter?.end?.();
+        setAdapter(undefined);
+        return;
+    }
     dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: chatToken });
     if (chatToken?.chatId && chatToken?.visitorId) {
         newAdapter?.activity$?.subscribe(createOnNewAdapterActivityHandler(chatToken.chatId, chatToken.visitorId, startTime));

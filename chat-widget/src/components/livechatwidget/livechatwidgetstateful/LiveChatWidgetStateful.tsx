@@ -616,6 +616,11 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
         // Reset state variables
         BroadcastService.getMessageByEventName(BroadcastEvent.RaiseErrorEvent).subscribe(() => {
+            const restore = cachedChatRestores.get(facadeChatSDK);
+            if (restore?.fromAnotherTab && !restore.discarded) {
+                restore.cancelled = true;
+                dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
+            }
             dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONFIG, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_CUSTOM_CONTEXT, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: undefined });
@@ -783,7 +788,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
         // Keep the UI loading, but publish the latest restorable state until the adapter is ready.
         const restore = cachedChatRestores.get(facadeChatSDK);
-        const saved = restore?.saved;
+        const saved = restore?.cancelled ? undefined : restore?.saved;
         const { appStates, domainStates } = state;
         const loading = appStates.conversationState === ConversationState.Loading &&
             !appStates.startChatFailed && appStates.conversationEndedBy === ConversationEndEntity.NotSet;
@@ -798,7 +803,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         const message = {
             eventName: widgetStateEventId,
             ...(invalidatedChatIds.current?.length && { discardedIds: invalidatedChatIds.current }),
-            payload: loading && restore?.fromAnotherTab && !restore.discarded ? restore.saved : {
+            payload: loading && saved && restore?.fromAnotherTab && !restore.discarded ? saved : {
                 ...state,
                 appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
             }

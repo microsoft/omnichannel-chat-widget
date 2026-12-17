@@ -42,6 +42,19 @@ const readSnapshot = (storage: Storage, key: string): ChatSnapshot | undefined =
     return value ? JSON.parse(value) : undefined;
 };
 
+// Either writer can win the payload race. Its snapshot must also retain the other writer's discards.
+const mergeDiscards = (now: number, ...snapshots: (ChatSnapshot | undefined)[]) => {
+    const merged: Record<string, number> = {};
+    for (const snapshot of snapshots) {
+        for (const [id, expiry] of Object.entries(snapshot?.discardedIds ?? {})) {
+            if (expiry >= now) {
+                merged[id] = Math.max(merged[id] ?? 0, expiry);
+            }
+        }
+    }
+    return merged;
+};
+
 // The base key stays readable by older bundles. While discards are live, keep one
 // complete checkpoint so a concurrent writer cannot publish a stale reset over a replacement.
 const latestSnapshot = (base: ChatSnapshot | undefined, checkpoint: ChatSnapshot | undefined, now: number) => {
@@ -64,6 +77,11 @@ const latestSnapshot = (base: ChatSnapshot | undefined, checkpoint: ChatSnapshot
     return discarded || replacement ? checkpoint : base;
 };
 
+const reconcile = (base: ChatSnapshot, checkpoint: ChatSnapshot, now: number): ChatSnapshot => ({
+    ...(latestSnapshot(base, checkpoint, now) ?? base),
+    discardedIds: mergeDiscards(now, base, checkpoint)
+});
+
 interface DefaultClientDataStore extends IContextDataStore {
     setData: (key: string, data: unknown, chat?: { ids: string[]; discardedIds?: string[]; direct: boolean }) => boolean;
 }
@@ -79,7 +97,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const now = Date.now();
                 const shared = storageType === StorageType.localStorage && !!chat;
                 const checkpointKey = `${key}:checkpoint`;
-                const base = storage && chat ? readSnapshot(storage, key) : undefined;
+                const original = storage && chat ? storage.getItem(key) : null;
+                const base: ChatSnapshot | undefined = original ? JSON.parse(original) : undefined;
                 const checkpoint = shared && storage ? readSnapshot(storage, checkpointKey) : undefined;
                 const cached = storage ? latestSnapshot(base, checkpoint, now) : hostSnapshots.get(hostKey);
                 const current = cached && cached.expiry >= now ? cached : undefined;
@@ -88,12 +107,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     ? chatKeys(JSON.parse(current.data)) : []);
                 const delayedReset = current && chat?.discardedIds?.length && !chat.ids.length && currentIds.length &&
                     !currentIds.some(id => chat.discardedIds?.includes(id));
-                const discardedIds = { ...cached?.discardedIds };
-                for (const id of Object.keys(discardedIds)) {
-                    if (discardedIds[id] < now) {
-                        delete discardedIds[id];
-                    }
-                }
+                const discardedIds = storage ? mergeDiscards(now, base, checkpoint) : mergeDiscards(now, cached);
                 if (chat?.ids.some(id => discardedIds[id])) {
                     return false;
                 }
@@ -118,29 +132,39 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         hostSnapshots.set(hostKey, snapshot);
                     }
                 } else if (key) {
-                    const value = {
+                    let value: ChatSnapshot = {
                         data: delayedReset ? current.data : data,
                         ...snapshot,
-                        revision: shared ? (cached?.revision ?? 0) + 1 : undefined
+                        // A delayed cleanup adds markers, not a new version of the current chat.
+                        revision: shared ? (cached?.revision ?? 0) + (delayedReset ? 0 : 1) : undefined
                     };
-                    const strItem = JSON.stringify(value);
+                    let strItem = JSON.stringify(value);
                     if (shared && snapshot.discardedIds) {
                         storage.setItem(checkpointKey, strItem);
-                        const latest = readSnapshot(storage, key);
-                        if (latest?.revision && latestSnapshot(latest, value, now) === latest) {
-                            storage.setItem(checkpointKey, JSON.stringify(latest));
-                            return false;
+                        const latest = storage.getItem(key);
+                        if (latest && latest !== original) {
+                            value = reconcile(JSON.parse(latest), value, now);
+                            strItem = JSON.stringify(value);
+                            storage.setItem(checkpointKey, strItem);
                         }
                     }
                     storage.setItem(key, strItem);
                     if (shared) {
-                        const latest = latestSnapshot(value, readSnapshot(storage, checkpointKey), now);
-                        if (latest && latest !== value) {
-                            storage.setItem(key, JSON.stringify(latest));
-                            return false;
-                        }
-                        if (checkpoint && !snapshot.discardedIds) {
-                            storage.removeItem(checkpointKey);
+                        const raw = storage.getItem(checkpointKey);
+                        if (raw && raw !== strItem) {
+                            const other: ChatSnapshot = JSON.parse(raw);
+                            if (!snapshot.discardedIds && !Object.keys(mergeDiscards(now, other)).length) {
+                                storage.removeItem(checkpointKey);
+                            } else {
+                                const merged = JSON.stringify(reconcile(value, other, now));
+                                if (merged !== strItem) {
+                                    storage.setItem(key, merged);
+                                    strItem = merged;
+                                }
+                                if (merged !== raw) {
+                                    storage.setItem(checkpointKey, merged);
+                                }
+                            }
                         }
                     }
                     return !chat?.direct || storage.getItem(key) === strItem;
@@ -159,11 +183,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             if (isCookieAllowed()) {
                 const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
                 const now = Date.now();
-                const itemInJson = latestSnapshot(readSnapshot(storage, key),
-                    storageType === StorageType.localStorage ? readSnapshot(storage, `${key}:checkpoint`) : undefined, now);
+                const base = readSnapshot(storage, key);
+                const checkpoint = storageType === StorageType.localStorage ? readSnapshot(storage, `${key}:checkpoint`) : undefined;
+                const itemInJson = latestSnapshot(base, checkpoint, now);
                 if (itemInJson) {
                     if (now > itemInJson.expiry) {
-                        if (!Object.values(itemInJson.discardedIds ?? {}).some(expiry => expiry >= now)) {
+                        if (!Object.keys(mergeDiscards(now, base, checkpoint)).length) {
                             storage.removeItem(key);
                             storage.removeItem(`${key}:checkpoint`);
                         }
