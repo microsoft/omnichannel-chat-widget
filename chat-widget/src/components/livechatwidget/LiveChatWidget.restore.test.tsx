@@ -504,6 +504,36 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates.conversationState).toBe(ConversationState.Closed);
     });
 
+    it.each([
+        { state: LiveWorkItemState.Closed, legacyRoot: false },
+        { state: LiveWorkItemState.WrapUp, legacyRoot: true }
+    ])("keeps another tab's newer chat when a late lookup returns $state", async ({ state, legacyRoot }) => {
+        const { sdk, props, key, post, read } = setup(false, ConversationState.Active, liveChatContext);
+        const saved = read();
+        saved.domainStates.chatToken = liveChatContext.chatToken;
+        defaultClientDataStoreProvider(30).setData(key, JSON.stringify(saved));
+        let finishLookup!: () => void;
+        sdk.getConversationDetails.mockReturnValue(new Promise(resolve => { finishLookup = () => resolve({ state }); }));
+        post.mockImplementation(() => undefined);
+        render(<LiveChatWidget {...props} />, { legacyRoot });
+        await waitFor(() => expect(sdk.getConversationDetails).toHaveBeenCalledWith({ liveChatContext }));
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        replacement.domainStates.chatToken = replacement.domainStates.liveChatContext.chatToken;
+        const otherTab = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        otherTab({ eventName: key, payload: replacement });
+        post.mockClear();
+
+        await act(async () => { finishLookup(); });
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+        const cleanup = post.mock.calls.map(([message]) => message).filter(message => message.eventName === key);
+        expect(cleanup.length).toBeGreaterThan(0);
+        act(() => cleanup.forEach(message => BroadcastService.getAnyMessage().next(message)));
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+        expect(read().appStates.conversationState).toBe(ConversationState.Active);
+        expect(sdk.startChat).not.toHaveBeenCalled();
+    });
+
     it.each([LiveWorkItemState.Closed, LiveWorkItemState.WrapUp])("clears a %s chat instead of retrying it", async state => {
         const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext);
         sdk.getConversationDetails.mockResolvedValue({ state });

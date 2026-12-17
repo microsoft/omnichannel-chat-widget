@@ -86,7 +86,7 @@ import { handleChatDisconnect } from "../common/chatDisconnectHelper";
 import { initCallingSdk } from "../common/initCallingSdk";
 import { initConfirmationPropsComposer } from "../common/initConfirmationPropsComposer";
 import { initWebChatComposer } from "../common/initWebChatComposer";
-import { registerBroadcastServiceForStorage } from "../../../common/storage/default/defaultCacheManager";
+import { chatKey, registerBroadcastServiceForStorage } from "../../../common/storage/default/defaultCacheManager";
 import { setPostChatContextAndLoadSurvey } from "../common/setPostChatContextAndLoadSurvey";
 import { shouldLoadPersistentChatHistory } from "../common/liveChatConfigUtils";
 import { startProactiveChat } from "../common/startProactiveChat";
@@ -151,6 +151,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const callInProgress = useRef<boolean>(false);
     const saveRestore = useRef<ReturnType<typeof registerBroadcastServiceForStorage>>();
     const pendingRestoreEvent = useRef<ICustomEvent>();
+    const invalidatedChatId = useRef<string>();
     let optionalParams: StartChatOptionalParams;
     let activeCachedChatExist = false;
 
@@ -182,7 +183,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
 
                 //Check if conversation state is not in wrapup or closed state
-                isChatValid = await checkIfConversationStillValid(facadeChatSDK, dispatch, state);
+                isChatValid = await checkIfConversationStillValid(facadeChatSDK, dispatch, state, () => {
+                    // React can publish cleanup after the restore record is gone.
+                    invalidatedChatId.current = chatKey(state);
+                });
                 if (isChatValid === true) {
                     const reconnectTriggered = await isReconnectTriggered(facadeChatSDK, props, dispatch, setAdapter, initStartChat, state);
                     if (!reconnectTriggered) {
@@ -787,8 +791,12 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 ? !saved.appStates.reconnectId || appStates.reconnectId
                 : !isUndefinedOrEmpty(domainStates.liveChatContext));
 
+        if (restore?.fromAnotherTab || domainStates.liveChatContext || appStates.conversationState === ConversationState.Active) {
+            invalidatedChatId.current = undefined;
+        }
         const message = {
             eventName: widgetStateEventId,
+            ...(invalidatedChatId.current && { discardedId: invalidatedChatId.current }),
             // A late restore has not applied the other tab's state to this widget yet.
             payload: loading && restore?.fromAnotherTab && !restore.discarded ? restore.saved : {
                 ...state,

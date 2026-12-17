@@ -14,7 +14,7 @@ export class defaultCacheManager {
 let sessionWriterId: string | undefined;
 type RestoreEvent = ICustomEvent & { restoreWriterId?: string; discardedId?: string };
 
-const chatKey = (state?: ILiveChatWidgetContext) => {
+export const chatKey = (state?: ILiveChatWidgetContext) => {
     const context = state?.domainStates?.liveChatContext;
     const id = context?.requestId || context?.chatToken?.chatId || state?.domainStates?.chatToken?.chatId || state?.appStates?.reconnectId;
     return id ? Md5.init(id) : undefined;
@@ -23,8 +23,10 @@ const chatKey = (state?: ILiveChatWidgetContext) => {
 export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInMins: number, storageType: StorageType) => {
     const save = (message: RestoreEvent, direct = false) => {
         try {
+            // A cleanup can still carry the old chat token. It is not a replacement chat.
+            const reset = message.discardedId && !message.payload?.domainStates?.liveChatContext;
             return defaultClientDataStoreProvider(ttlInMins, storageType).setData(widgetCacheId, JSON.stringify(message.payload), {
-                id: chatKey(message.payload), discardedId: message.discardedId, direct
+                id: reset ? undefined : chatKey(message.payload), discardedId: message.discardedId, direct
             });
         } catch (error) {
             console.error("Error in setting data to localstorage", error);

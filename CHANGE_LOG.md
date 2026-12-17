@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- [Bug] A reload during restore retries the saved chat with the latest custom context and minimized state, including after pre-chat or outside operating hours. The widget uses the supplied context store when configured. The default cache rejects discarded chats after successive sign-outs and keeps a newer chat if another tab resets the previous one. (AB#6872689)
+- [Bug] A reload during restore retries the saved chat with the latest custom context and minimized state, including after pre-chat or outside operating hours. The widget uses the supplied context store when configured. The default cache protects newer chats from another tab's sign-out or cleanup of a closed chat. (AB#6872689)
 
 ## [2.0.2] - 2026-12-16
 
