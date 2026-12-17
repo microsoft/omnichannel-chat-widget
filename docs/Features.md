@@ -129,29 +129,36 @@ ReactDOM.render(
 
 ```BotAuthActivitySubscriber``` monitors incoming activities from ACS to detect when a sign-in card is being passed from PVA to the customer asking for sign-in.
 
-When a sign-in card is detected, a new event ```SigninCardReceived``` is send, then ```BotAuthActivitySubscriber``` will request the execution of the function stored in the SDK ```SetBotAuthTokenProvider```.
+When a sign-in card is detected, the widget hides it and posts ```SigninCardReceived``` (with the card's token exchange URL) so the host can run the function set with the SDK's ```setBotAuthTokenProvider```. The widget then polls the host: it posts an untagged ```BotAuthConfigRequest``` every ```fetchBotAuthConfigRetryInterval``` and listens for ```BotAuthConfigResponse``` on the BroadcastService. The host answers each request with the result it has stored at that moment; it doesn't send a result on its own.
 
-After the request is fired by ```BotAuthActivitySubscriber``` it will subscribe using BroadcastService to the event ```BotAuthConfigResponse``` which is expected to contain in the body payload a response attribute with the indication if the sign-in should be shown or not. 
-
-```json
-// BotAuthConfigResponse Body
+```js
+// BotAuthConfigResponse
 {
-    eventName : 'BotAuthConfigResponse',
-    response : true //true to show the card or false to hide it
+    eventName: "BotAuthConfigResponse",
+    payload: {
+        response: false,     // true to show the card, false to hide it; undefined while there's no result
+        functionIsSet: true  // optional: true when a setBotAuthTokenProvider function is registered
+    }
 }
-
 ```
+
+- The first ```true``` or ```false``` ```response``` ends the wait at once. ```undefined```, ```null``` and other values are ignored.
+- With default timing (neither ```fetchBotAuthConfigRetries``` nor ```fetchBotAuthConfigRetryInterval``` set), the widget sends one final request at about 3 seconds and waits up to 100 ms for its reply. If a reply carried ```functionIsSet: true```, it keeps polling to a final request at about 6 seconds instead.
+- If either timing value is set, the wait is at most retries × interval, with no extension and no final request.
+- With no boolean in time, ```fallbackShowSignInCard``` decides. See [Bot authentication and the sign-in card](../chat-widget/README.md#bot-authentication-and-the-sign-in-card) for timing details and limitations.
+
 #### Scripting layer implementation.
+
+The host answers each request with its stored result and whether a provider is registered. Live chat widget 2.0 hosts that include the provider-registered flag also clear the stored result when a new ```SigninCardReceived``` arrives. A simplified example:
 
 ```js
     const executeSigninCardCallbackRequest = BroadcastService.getMessageByEventName(EventNames.BotAuthConfigRequest)
         .subscribe(() => {
-            const res = isSigninCardDisplayEnabled();
             BroadcastService.postMessage({
                 eventName: EventNames.BotAuthConfigResponse,
                 payload: {
-                    response: res,
-                    functionIsSet: BotAuthValues.botAuthTokenProvider?.functionIsSet
+                    response: botAuthConfig?.show,                  // stored result of the provider's callback
+                    functionIsSet: isProviderRegistered || undefined
                 }
             });
         });
