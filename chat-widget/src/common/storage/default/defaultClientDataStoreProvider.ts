@@ -37,7 +37,7 @@ interface ChatSnapshot {
 }
 
 export interface CheckpointRetry {
-    id: string;
+    id?: string;
     snapshot: ChatSnapshot;
 }
 
@@ -151,7 +151,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
                 };
                 const current = cached && cached.expiry >= now ? cached : undefined;
-                if (chat?.retry) {
+                if (chat?.retry?.id) {
                     // Repair only the missing immutable checkpoint. Replaying setData as a new
                     // revision would overwrite later updates and extend the original expiry.
                     const { id, snapshot } = chat.retry;
@@ -165,6 +165,15 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         }
                     }
                     return true;
+                }
+                const revision = cached?.revision ?? 0;
+                if (chat?.retry) {
+                    // A failed base write can retry only into its original slot, never as a newer update.
+                    const { snapshot } = chat.retry;
+                    if (!storage || !shared || snapshot.generation !== cached?.generation ||
+                        snapshot.revision !== revision + 1 || snapshot.expiry < now) {
+                        return true;
+                    }
                 }
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
                 const currentIds = current?.ids ?? (chat?.discardedIds?.length && typeof current?.data === "string"
@@ -183,7 +192,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     discardedIds[id] = now + ttlInMs;
                 }
                 const snapshot = {
-                    expiry: delayedReset ? current.expiry : now + ttlInMs,
+                    expiry: delayedReset ? current.expiry : chat?.retry?.snapshot.expiry ?? now + ttlInMs,
                     ids: delayedReset ? currentIds : chat?.ids,
                     discardedIds: Object.keys(discardedIds).length ? discardedIds : undefined
                 };
@@ -197,6 +206,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                 } else if (key) {
                     let generation = cached?.generation;
+                    if (shared) {
+                        pending = { snapshot: { generation, revision: revision + 1, expiry: snapshot.expiry } };
+                    }
                     if (shared && !generation) {
                         generation = newGuid();
                         storage.setItem(generationKey(key, generation), "1");
@@ -205,7 +217,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         ...snapshot,
                         generation,
                         // A delayed cleanup adds markers, not a new version of the current chat.
-                        revision: shared ? (cached?.revision ?? 0) + (delayedReset ? 0 : 1) : undefined
+                        revision: shared ? revision + (delayedReset ? 0 : 1) : undefined
                     };
                     const item = { data: delayedReset ? current.data : data, ...metadata };
                     const strItem = JSON.stringify(item);

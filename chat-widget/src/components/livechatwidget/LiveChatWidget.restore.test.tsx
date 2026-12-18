@@ -853,6 +853,31 @@ describe("cached chat restore on reload", () => {
         }
     });
 
+    it.each(["unchanged", "updated", "recreated"])("retries a failed base write only if its slot is still available (%s)", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `base-retry-${phase}` });
+        const first = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const prior = read();
+        prior.domainStates.customContext = { topic: "initial" };
+        first({ eventName: key, payload: prior });
+        prior.domainStates.customContext = { topic: "retry" };
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        });
+        const delayed = first({ eventName: key, payload: prior });
+        expect(read().domainStates.customContext).toEqual({ topic: "initial" });
+        if (phase !== "unchanged") {
+            const newer = read();
+            newer.domainStates.customContext = { topic: "newer" };
+            if (phase === "recreated") {
+                defaultClientDataStoreProvider(30).removeData(key);
+            }
+            other({ eventName: key, payload: newer });
+        }
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(read().domainStates.customContext).toEqual({ topic: phase === "unchanged" ? "retry" : "newer" });
+    });
+
     it.each(["generation", "base"])("retries a failed %s write when the broadcast reaches storage", phase => {
         const key = "quota-restore";
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
