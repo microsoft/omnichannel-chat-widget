@@ -8,6 +8,7 @@ import { StartChatFailureType } from "./StartChatFailureType";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
 import { defaultMiddlewareLocalizedTexts } from "../../components/webchatcontainerstateful/common/defaultProps/defaultMiddlewareLocalizedTexts";
 import { defaultWebChatStyles } from "../../components/webchatcontainerstateful/common/defaultStyles/defaultWebChatStyles";
+import { isCachedChatRestorable } from "../../components/livechatwidget/common/isCachedChatRestorable";
 
 export const getLiveChatWidgetContextInitialState = (props: ILiveChatWidgetProps) => {
 
@@ -33,7 +34,8 @@ export const getLiveChatWidgetContextInitialState = (props: ILiveChatWidgetProps
         if (initialStateFromCache.appStates.conversationState === ConversationState.Prechat
             || initialStateFromCache.appStates.conversationState === ConversationState.OutOfOffice
             || (outsideOperatingHours && 
-                initialStateFromCache.appStates.conversationState !== ConversationState.Active)) {
+                initialStateFromCache.appStates.conversationState !== ConversationState.Active &&
+                !isCachedChatRestorable(initialStateFromCache))) {
             initialStateFromCache.appStates.conversationState = ConversationState.Closed;
             // if we are resetting the conversation state, there is no point to obtain minimized state from cache
             initialStateFromCache.appStates.isMinimized = undefined;
