@@ -818,13 +818,15 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         const previousChatId = previous && !props.contextDataStore && !props.useSessionStorage &&
             (payload.appStates.conversationState === ConversationState.Active ||
                 (payload.appStates.startChatFailed && payload.domainStates.liveChatContext)) && chatKeys(previous)[0];
-        if (payload.domainStates.liveChatContext || (payload.appStates.conversationState === ConversationState.Active &&
-            (payload.appStates.reconnectId || payload.domainStates.chatToken?.chatId))) {
-            // Local close can render between clearing the reconnect ID and clearing the context.
+        const { liveChatContext, chatToken } = payload.domainStates;
+        if (liveChatContext || (payload.appStates.conversationState === ConversationState.Active &&
+            (payload.appStates.reconnectId || chatToken?.chatId))) {
+            // SDK cleanup can clear the reconnect ID before the context or persistent chat token.
             // Keep the complete identity for the discard, not for the outgoing snapshot.
             const last = lastPublishedChat.current;
             const clearingReconnect = last?.appStates.reconnectId && !payload.appStates.reconnectId &&
-                payload.domainStates.liveChatContext && last.domainStates.liveChatContext === payload.domainStates.liveChatContext;
+                last.domainStates.liveChatContext === liveChatContext &&
+                (liveChatContext || (chatToken?.chatId && last.domainStates.chatToken?.chatId === chatToken.chatId));
             if (!clearingReconnect) {
                 lastPublishedChat.current = payload;
             }

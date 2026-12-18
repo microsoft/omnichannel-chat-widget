@@ -2,7 +2,7 @@ import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ChatSDKError, ChatSDKErrorName, OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
-import { E2VVOptions, LiveWorkItemState, StorageType, WidgetLoadCustomErrorString } from "../../common/Constants";
+import { ConversationMode, E2VVOptions, LiveWorkItemState, StorageType, WidgetLoadCustomErrorString } from "../../common/Constants";
 import { BroadcastEvent } from "../../common/telemetry/TelemetryConstants";
 import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
 import { defaultInternalTelemetryData } from "../../common/telemetry/defaultConfigs/defaultTelemetryInternalData";
@@ -353,12 +353,19 @@ describe("cached chat restore on reload", () => {
     });
 
     it.each([
-        "error", "cross-tab close", "cross-tab close with replacement", "local close", "local close with replacement"
-    ])("rejects a reconnect-only replay after unbatched legacy %s", async phase => {
+        "error", "cross-tab close", "cross-tab close with replacement", "local close", "local close with replacement",
+        "persistent SDK end", "persistent SDK end with replacement"
+    ])("rejects delayed chat IDs after unbatched legacy %s", async phase => {
         const widgetId = `legacy-${phase}`;
-        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, {
+        const persistent = phase.startsWith("persistent");
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, persistent ? undefined : liveChatContext, {
             widgetId, popoutReconnectId: "previous"
         });
+        if (persistent) {
+            Object.assign(props.chatConfig.LiveWSAndLiveChatEngJoin, { msdyn_conversationmode: ConversationMode.Persistent });
+            const payload = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+            Object.assign(sdk, { chatSDKConfig: { getAuthToken: async () => `test.${payload}.test` } });
+        }
         sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active, canRenderPostChat: "false" });
         sdk.startChat.mockResolvedValueOnce(undefined);
         sdk.createChatAdapter.mockResolvedValue({ end: jest.fn() });
@@ -367,11 +374,20 @@ describe("cached chat restore on reload", () => {
         await act(async () => { render(<LiveChatWidget {...props} />, { legacyRoot: true }); });
         const replay = read();
         expect(replay.appStates.reconnectId).toBe("previous");
+        const updates = [replay];
+        if (persistent) {
+            expect(replay.appStates.conversationState).toBe(ConversationState.Active);
+            expect(replay.domainStates.liveChatContext).toBeUndefined();
+            expect(replay.domainStates.chatToken).toEqual(liveChatContext.chatToken);
+            const tokenOnly = read();
+            tokenOnly.appStates.reconnectId = undefined;
+            updates.unshift(tokenOnly);
+        }
         replay.domainStates.liveChatContext = undefined;
         replay.domainStates.chatToken = undefined;
         TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
         let finishClose: (() => void) | undefined;
-        if (phase.startsWith("local")) {
+        if (phase.startsWith("local") || persistent) {
             Object.assign(sdk, { conversation: {} });
             sdk.endChat.mockReturnValueOnce(new Promise<void>(resolve => { finishClose = resolve; }));
             await act(async () => { BroadcastService.postMessage({ eventName: BroadcastEvent.InitiateEndChat }); });
@@ -398,9 +414,16 @@ describe("cached chat restore on reload", () => {
         });
         expect(read().domainStates.liveChatContext).toEqual(replacement);
         expect(read().appStates.reconnectId).toBeUndefined();
-        act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: replay }));
-        expect(read().domainStates.liveChatContext).toEqual(replacement);
-        expect(read().appStates.reconnectId).toBeUndefined();
+        for (const payload of updates) {
+            act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload }));
+            const cached = read();
+            expect(cached.appStates.reconnectId).toBeUndefined();
+            expect(cached.domainStates.liveChatContext).toEqual(replacement);
+            expect(cached.domainStates.chatToken).toBeUndefined();
+            if (persistent) {
+                expect(cached.appStates.conversationState).toBe(replacement ? ConversationState.Active : ConversationState.Closed);
+            }
+        }
     });
 
     it("discards the signed-out reconnect and its replacement when an error cancels adapter setup", async () => {
