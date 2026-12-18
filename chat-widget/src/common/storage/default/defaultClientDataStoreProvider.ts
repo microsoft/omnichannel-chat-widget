@@ -77,11 +77,12 @@ const sharedKeys = (storage: Storage, key: string) => {
 
 // Retire only the generations observed with the entry. A late checkpoint cannot
 // keep one alive, and a replacement can publish its base before its checkpoint.
-const removeSharedChat = (storage: Storage, key: string, { keys, generations }: ReturnType<typeof sharedKeys>) => {
+const removeSharedChat = (storage: Storage, key: string, { keys, generations }: ReturnType<typeof sharedKeys>, expiredAt?: number) => {
     generations.forEach(name => storage.removeItem(name));
     keys.forEach(name => storage.removeItem(name));
     const base = readSnapshot(storage, key);
-    if (!base?.generation || storage.getItem(generationKey(key, base.generation)) === null) {
+    if (!base?.generation || storage.getItem(generationKey(key, base.generation)) === null ||
+        (expiredAt !== undefined && base.expiry < expiredAt)) {
         storage.removeItem(key);
     }
 };
@@ -153,8 +154,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const hostKey = `${storageType}:${key}`;
                 const now = Date.now();
                 const shared = storageType === StorageType.localStorage && !!chat;
-                const { keys, cached } = storage && shared ? readSharedChat(storage, key, now) : {
-                    keys: [],
+                const { keys, generations, cached } = storage && shared ? readSharedChat(storage, key, now) : {
+                    keys: [], generations: [],
                     cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
                 };
                 const current = cached && cached.expiry >= now ? cached : undefined;
@@ -269,13 +270,20 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     const strItem = JSON.stringify(item);
                     const id = shared ? newGuid() : undefined;
                     const checkpoint = `${key}:checkpoint:${id}`;
-                    // Expiry may already have selected the base for deletion. Publish
-                    // a fresh generation's independent copy before exposing its base.
+                    // Reserve a live generation until the refreshed base is visible. Never
+                    // recreate the generation itself: explicit removal must fence this write.
+                    const renewal = shared && current?.generation && !replacement && chat.ids.length && snapshot.expiry > current.expiry
+                        ? `${generationKey(key, generation)}:renewal:${id}` : undefined;
                     let checkpointSaved = false;
-                    if (shared && !current) {
+                    if (shared && (!current || renewal)) {
                         try {
-                            storage.setItem(checkpoint, strItem);
-                            checkpointSaved = true;
+                            if (renewal) {
+                                storage.setItem(renewal, String(snapshot.expiry));
+                            } else {
+                                // Expiry may already have selected the base for deletion.
+                                storage.setItem(checkpoint, strItem);
+                                checkpointSaved = true;
+                            }
                         } catch (error) {
                             // Replacing the base can still fit when a new key exceeds quota.
                             TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
@@ -295,6 +303,10 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             storage.removeItem(generationKey(key, generation));
                         }
                         throw error;
+                    } finally {
+                        if (renewal) {
+                            storage.removeItem(renewal);
+                        }
                     }
                     committed = true;
                     if (shared && !checkpointSaved) {
@@ -310,6 +322,15 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                     if (shared) {
                         pending = undefined;
+                        if (!current) {
+                            // A new chat in an expired slot supersedes a paused renewal,
+                            // whether or not another tab already removed the expired base.
+                            for (const name of generations) {
+                                if (Number(storage.getItem(name)) < now) {
+                                    storage.removeItem(name);
+                                }
+                            }
+                        }
                         keys.forEach(name => storage.removeItem(name));
                     }
                 }
@@ -335,8 +356,11 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             if (storageType === StorageType.localStorage) {
                                 // Retire the expired chat and obsolete markers, not a pending replacement.
                                 const expired = generationKey(key, itemInJson.generation);
-                                const retired = generations.filter(name => name === expired || Number(storage.getItem(name)) < now);
-                                removeSharedChat(storage, key, { keys, generations: retired });
+                                // A reservation that disappeared since the read can already have published its base.
+                                const renewing = generations.some(name => name.startsWith(`${expired}:renewal:`) &&
+                                    Number(storage.getItem(name) ?? Infinity) >= now);
+                                const retired = generations.filter(name => name === expired ? !renewing : Number(storage.getItem(name)) < now);
+                                removeSharedChat(storage, key, { keys, generations: retired }, now);
                                 // Another tab can publish a replacement during removal.
                                 const afterRemoval = Date.now();
                                 const replacement = readSharedChat(storage, key, afterRemoval).cached;

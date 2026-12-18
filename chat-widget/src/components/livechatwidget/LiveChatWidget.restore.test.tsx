@@ -941,10 +941,17 @@ describe("cached chat restore on reload", () => {
         prior.domainStates.customContext = { topic: "initial" };
         first({ eventName: key, payload: prior });
         prior.domainStates.customContext = { topic: "retry" };
-        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
-            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        const write = Storage.prototype.setItem;
+        let failed = false;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (!failed && name === key) {
+                failed = true;
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            }
+            write.call(this, name, value);
         });
         const delayed = first({ eventName: key, payload: prior });
+        expect(failed).toBe(true);
         expect(read().domainStates.customContext).toEqual({ topic: "initial" });
         if (phase !== "unchanged") {
             const newer = read();
@@ -1084,10 +1091,16 @@ describe("cached chat restore on reload", () => {
         next.domainStates.liveChatContext = { requestId: "next" };
         save({ eventName: key, payload: old });
         const write = Storage.prototype.setItem;
-        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(write).mockImplementationOnce(() => {
-            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        let failed = false;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (!failed && name.startsWith(`${key}:checkpoint:`)) {
+                failed = true;
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            }
+            write.call(this, name, value);
         });
         const delayed = save({ eventName: key, payload: old });
+        expect(failed).toBe(true);
         defaultClientDataStoreProvider(30).removeData(key);
         save({ eventName: key, payload: next });
         BroadcastService.getAnyMessage().next(delayed);
@@ -1373,6 +1386,67 @@ describe("cached chat restore on reload", () => {
         } else {
             expect(read().domainStates.liveChatContext).toBeUndefined();
         }
+    });
+
+    it.each(["expiry", "removal", "replacement", "expiry then removal", "expiry then replacement"])("resumes an in-flight same-chat refresh after %s", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `pending-renewal-${phase}` });
+        const store = defaultClientDataStoreProvider(30);
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const next = read();
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "B" };
+        const now = Date.now();
+        const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+        save({ eventName: key, payload: next });
+        next.appStates.isMinimized = true;
+        clock.mockReturnValue(now + 29 * 60000);
+        const write = Storage.prototype.setItem;
+        let paused = false;
+        let duringCleanup: unknown;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (!paused && (name === key || name.startsWith(`${key}:checkpoint:`))) {
+                paused = true;
+                clock.mockReturnValue(now + 31 * 60000);
+                if (phase.startsWith("expiry")) {
+                    duringCleanup = store.getData(key);
+                }
+                if (phase.endsWith("removal")) {
+                    store.removeData(key);
+                } else if (phase.endsWith("replacement")) {
+                    save({ eventName: key, payload: replacement });
+                }
+            }
+            write.call(this, name, value);
+        });
+        const event = save({ eventName: key, payload: next });
+        expect(paused).toBe(true);
+        expect(duringCleanup).toBeFalsy();
+        const expected = phase === "expiry" ? next : phase.endsWith("replacement") ? replacement : undefined;
+        expect(store.getData(key) ?? undefined).toBe(JSON.stringify(expected));
+        BroadcastService.getAnyMessage().next(event);
+        expect(store.getData(key) ?? undefined).toBe(JSON.stringify(expected));
+        if (phase === "expiry") {
+            clock.mockReturnValue(now + 59 * 60000 + 1);
+            expect(store.getData(key)).toBeFalsy();
+        }
+    });
+
+    it("refreshes the existing base when quota blocks new storage keys", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "renewal-quota" });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const next = read();
+        save({ eventName: key, payload: next });
+        next.appStates.isMinimized = true;
+        jest.spyOn(Date, "now").mockReturnValue(Date.now() + 60000);
+        const write = Storage.prototype.setItem;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (this.getItem(name) === null) {
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            }
+            write.call(this, name, value);
+        });
+        save({ eventName: key, payload: next });
+        expect(read().appStates.isMinimized).toBe(true);
     });
 
     it("releases superseded generation markers when the replacement expires", () => {
