@@ -40,11 +40,14 @@ interface ChatSnapshot {
 export interface CheckpointRetry {
     id?: string;
     legacyExpiry?: number;
+    hostWriterId?: string;
     snapshot: ChatSnapshot;
 }
 
 // A host post is not a confirmed write. Keep only the ordering metadata for its broadcast retry.
 const hostSnapshots = new Map<string, ChatSnapshot>();
+let hostWriterId: string | undefined;
+let hostRevision = 0;
 
 const readSnapshot = (storage: Storage, key: string): ChatSnapshot | undefined => {
     const value = storage.getItem(key);
@@ -148,7 +151,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
     const ttlInMs = cacheTtlinMins * 60 * 1000;
 
     const dataStoreProvider: DefaultClientDataStore = {
-        setData: (key, data, chat) => {
+        setData: (key, data, update) => {
+            const hostRetry = update?.retry?.hostWriterId ? update.retry : undefined;
+            const chat = update && hostRetry ? { ...update, retry: undefined } : update;
             let committed = false;
             let pending: CheckpointRetry | undefined;
             let writer: string | undefined;
@@ -162,7 +167,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const storage = isCookieAllowed() ? (storageType === StorageType.localStorage ? localStorage : sessionStorage) : undefined;
                 const hostKey = `${storageType}:${key}`;
                 const started = Date.now();
-                const expiry = chat?.retry?.snapshot.expiry ?? started + ttlInMs;
+                // Only the originating tab can compare its host posts. Other tabs receive a normal update.
+                const echo = hostRetry && hostRetry.hostWriterId === hostWriterId ? hostRetry.snapshot : undefined;
+                const expiry = echo?.expiry ?? chat?.retry?.snapshot.expiry ?? started + ttlInMs;
+                if (echo && (expiry < started || hostSnapshots.get(hostKey)?.revision !== echo.revision)) {
+                    return true;
+                }
                 const shared = storageType === StorageType.localStorage && !!chat;
                 const id = storage && shared && !chat.retry?.id ? newGuid() : undefined;
                 // Announce the write before reading a generation that expiry could retire.
@@ -248,7 +258,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         parent.postMessage({ key, data, type }, "*");
                     }
                     if (chat) {
-                        hostSnapshots.set(hostKey, snapshot);
+                        const revision = delayedReset ? current.revision : ++hostRevision;
+                        hostSnapshots.set(hostKey, { ...snapshot, revision });
+                        if (!delayedReset) {
+                            hostWriterId ??= newGuid();
+                            pending = { hostWriterId, snapshot: { revision, expiry } };
+                        }
                     }
                 } else if (key) {
                     let generation = cached?.generation;
@@ -348,6 +363,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         }
                     }
                     committed = true;
+                    hostSnapshots.delete(hostKey);
                     if (shared && !checkpointSaved) {
                         // Cleanup can retire A while B is about to publish. Retry B only
                         // into an empty cache, never after its own base was removed.

@@ -541,6 +541,30 @@ describe("cached chat restore on reload", () => {
         }
     });
 
+    it.each(["cross-tab close", "error reset", "live"])("handles a successful authenticated reconnect lookup after %s", async phase => {
+        const widgetId = `auth-reconnect-${phase}`;
+        const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext, { autoReconnect: true, signedOut: true, widgetId });
+        let finish!: () => void;
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getChatReconnectContext.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ reconnectId: "late" }); }));
+        render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.getChatReconnectContext).toHaveBeenCalled());
+        if (phase !== "live") {
+            TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+            const eventName = phase === "error reset" ? BroadcastEvent.RaiseErrorEvent : getWidgetEndChatEventName("org", widgetId, "");
+            act(() => BroadcastService.postMessage({ eventName, payload: { runtimeId: "another-tab" } }));
+            expect(read().appStates.conversationState).toBe(ConversationState.Closed);
+        }
+        const token = phase === "live" ? "lookup" : "replacement";
+        Object.assign(sdk, { authenticatedUserToken: token });
+        await act(async () => { finish(); });
+        expect(sdk).toHaveProperty("authenticatedUserToken", phase === "live" ? null : token);
+        if (phase !== "live") {
+            expect(sdk.startChat).not.toHaveBeenCalled();
+            expect(read().appStates.conversationState).toBe(ConversationState.Closed);
+        }
+    });
+
     it.each(["cross-tab close", "error reset"])("ignores a reconnect authentication failure after %s", async phase => {
         const widgetId = `reject-reconnect-${phase}`;
         const { sdk, props, read, post, key } = setup(false, ConversationState.Active, liveChatContext, { autoReconnect: true, widgetId });
@@ -790,6 +814,47 @@ describe("cached chat restore on reload", () => {
         const event = save({ eventName: key, payload });
         expect(parentPost).toHaveBeenCalledWith({ key, data: JSON.stringify(payload), type: "localStorage" }, "*");
         expect(event.restoreWriterId).toBeUndefined();
+    });
+
+    it.each([StorageType.localStorage, StorageType.sessionStorage])("retries only the latest blocked same-chat snapshot for %s", storageType => {
+        const key = `host-same-chat-${storageType}`;
+        const save = registerBroadcastServiceForStorage(key, 30, storageType);
+        const parentPost = jest.spyOn(window.parent, "postMessage").mockImplementation(() => undefined);
+        jest.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
+        jest.spyOn(Date, "now").mockReturnValue(Date.now());
+        const snapshot = (topic: string, isMinimized: boolean) => ({
+            eventName: key, payload: { domainStates: { liveChatContext, customContext: { topic } }, appStates: { isMinimized } }
+        });
+        const older = save(snapshot("old", false));
+        const latest = save(snapshot("new", true));
+        expect(parentPost).toHaveBeenCalledTimes(2);
+        parentPost.mockClear();
+        BroadcastService.getAnyMessage().next(older);
+        expect(parentPost).not.toHaveBeenCalled();
+        BroadcastService.getAnyMessage().next(latest);
+        BroadcastService.getAnyMessage().next(older);
+        expect(parentPost).toHaveBeenCalledTimes(1);
+        expect(parentPost).toHaveBeenCalledWith({
+            key, data: JSON.stringify(latest.payload), type: storageType === StorageType.localStorage ? "localStorage" : "sessionStorage"
+        }, "*");
+    });
+
+    it.each(["removal", "expiry", "another tab"])("scopes a blocked host retry to its original write after %s", phase => {
+        const key = `host-retry-${phase}`;
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const parentPost = jest.spyOn(window.parent, "postMessage").mockImplementation(() => undefined);
+        jest.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
+        const event = save({ eventName: key, payload: { domainStates: { liveChatContext } } });
+        if (phase === "removal") {
+            defaultClientDataStoreProvider(30).removeData(key);
+        } else if (phase === "expiry") {
+            jest.spyOn(Date, "now").mockReturnValue(Date.now() + 30 * 60 * 1000 + 1);
+        } else if (event.retryCheckpoint) {
+            event.retryCheckpoint.hostWriterId = "another-tab";
+        }
+        parentPost.mockClear();
+        BroadcastService.getAnyMessage().next(event);
+        expect(parentPost).toHaveBeenCalledTimes(phase === "another tab" ? 1 : 0);
     });
 
     it("retries only the latest chat with the host when browser storage is blocked", () => {

@@ -99,6 +99,9 @@ const getChatReconnectContext = async (facadeChatSDK: FacadeChatSDK, chatConfig:
         };
         
         const reconnectChatContext = await facadeChatSDK?.getChatReconnectContext(chatReconnectOptionalParams);
+        if (restore?.cancelled) {
+            return;
+        }
         if (isAuthenticatedChat) {
             // remove auth token after reconnectId is fetched
             // AuthToken will be reset later at start chat
