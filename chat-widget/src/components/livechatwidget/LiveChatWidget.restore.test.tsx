@@ -2,7 +2,7 @@ import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ChatSDKError, ChatSDKErrorName, OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
-import { E2VVOptions, LiveWorkItemState, StorageType } from "../../common/Constants";
+import { E2VVOptions, LiveWorkItemState, StorageType, WidgetLoadCustomErrorString } from "../../common/Constants";
 import { BroadcastEvent } from "../../common/telemetry/TelemetryConstants";
 import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
 import { defaultInternalTelemetryData } from "../../common/telemetry/defaultConfigs/defaultTelemetryInternalData";
@@ -338,14 +338,16 @@ describe("cached chat restore on reload", () => {
         }
     });
 
-    it.each(["error", "cross-tab close", "cross-tab close with replacement"])("rejects a reconnect-only replay after unbatched legacy %s", async phase => {
+    it.each([
+        "error", "cross-tab close", "cross-tab close with replacement", "local close", "local close with replacement"
+    ])("rejects a reconnect-only replay after unbatched legacy %s", async phase => {
         const widgetId = `legacy-${phase}`;
         const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, {
             widgetId, popoutReconnectId: "previous"
         });
-        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active, canRenderPostChat: "false" });
         sdk.startChat.mockResolvedValueOnce(undefined);
-        sdk.createChatAdapter.mockResolvedValue({});
+        sdk.createChatAdapter.mockResolvedValue({ end: jest.fn() });
         sdk.getChatToken.mockResolvedValue(liveChatContext.chatToken);
         sdk.getCurrentLiveChatContext.mockResolvedValue(liveChatContext);
         await act(async () => { render(<LiveChatWidget {...props} />, { legacyRoot: true }); });
@@ -353,7 +355,15 @@ describe("cached chat restore on reload", () => {
         expect(replay.appStates.reconnectId).toBe("previous");
         replay.domainStates.liveChatContext = undefined;
         replay.domainStates.chatToken = undefined;
-        const replacement = phase === "cross-tab close with replacement" ? { requestId: "newer" } : undefined;
+        TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+        let finishClose: (() => void) | undefined;
+        if (phase.startsWith("local")) {
+            Object.assign(sdk, { conversation: {} });
+            sdk.endChat.mockReturnValueOnce(new Promise<void>(resolve => { finishClose = resolve; }));
+            await act(async () => { BroadcastService.postMessage({ eventName: BroadcastEvent.InitiateEndChat }); });
+            expect(sdk.endChat).toHaveBeenCalledTimes(1);
+        }
+        const replacement = phase.endsWith("with replacement") ? { requestId: "newer" } : undefined;
         if (replacement) {
             const newer = read();
             newer.domainStates.liveChatContext = replacement;
@@ -362,12 +372,15 @@ describe("cached chat restore on reload", () => {
             act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: newer }));
             expect(read().domainStates.liveChatContext).toEqual(replacement);
         }
-        TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
-        const eventName = phase === "error" ? BroadcastEvent.RaiseErrorEvent : getWidgetEndChatEventName("org", widgetId, "");
         // Deliver outside act's synchronous batch, as for a browser broadcast.
         await act(async () => {
             await Promise.resolve();
-            BroadcastService.postMessage({ eventName, payload: { runtimeId: "another-tab" } });
+            if (finishClose) {
+                finishClose();
+            } else {
+                const eventName = phase === "error" ? BroadcastEvent.RaiseErrorEvent : getWidgetEndChatEventName("org", widgetId, "");
+                BroadcastService.postMessage({ eventName, payload: { runtimeId: "another-tab" } });
+            }
         });
         expect(read().domainStates.liveChatContext).toEqual(replacement);
         expect(read().appStates.reconnectId).toBeUndefined();
@@ -512,6 +525,28 @@ describe("cached chat restore on reload", () => {
             expect(sdk.endChat).toHaveBeenCalledTimes(1);
             expect(sdk.endChat).toHaveBeenCalledWith({ isSessionEnded: phase === "reload" });
         }
+    });
+
+    it.each(["cross-tab close", "error reset"])("ignores a reconnect authentication failure after %s", async phase => {
+        const widgetId = `reject-reconnect-${phase}`;
+        const { sdk, props, read, post, key } = setup(false, ConversationState.Active, liveChatContext, { autoReconnect: true, widgetId });
+        let reject!: (reason: Error) => void;
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getChatReconnectContext.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+        render(<LiveChatWidget {...props} controlProps={{ ...props.controlProps, hideErrorUIPane: phase === "error reset" }} />);
+        await waitFor(() => expect(sdk.getChatReconnectContext).toHaveBeenCalled());
+        TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+        const eventName = phase === "error reset" ? BroadcastEvent.RaiseErrorEvent : getWidgetEndChatEventName("org", widgetId, "");
+        act(() => BroadcastService.postMessage({ eventName, payload: { runtimeId: "another-tab" } }));
+        expect(read().appStates.conversationState).toBe(ConversationState.Closed);
+        post.mockClear();
+        await act(async () => { reject(new Error(WidgetLoadCustomErrorString.AuthenticationFailedErrorString)); });
+        expect(post).not.toHaveBeenCalledWith(expect.objectContaining({
+            eventName: key, payload: expect.objectContaining({ appStates: expect.objectContaining({ startChatFailed: true }) })
+        }));
+        expect(read().appStates).toMatchObject({ conversationState: ConversationState.Closed, startChatFailed: false });
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        expect(sdk.startChat).not.toHaveBeenCalled();
     });
 
     it.each(["start", "adapter", "token", "replacement context", "final context"])("stays closed when %s rejects after restore cancellation", async phase => {

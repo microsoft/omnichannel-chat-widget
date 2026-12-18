@@ -820,7 +820,14 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 (payload.appStates.startChatFailed && payload.domainStates.liveChatContext)) && chatKeys(previous)[0];
         if (payload.domainStates.liveChatContext || (payload.appStates.conversationState === ConversationState.Active &&
             (payload.appStates.reconnectId || payload.domainStates.chatToken?.chatId))) {
-            lastPublishedChat.current = payload;
+            // Local close can render between clearing the reconnect ID and clearing the context.
+            // Keep the complete identity for the discard, not for the outgoing snapshot.
+            const last = lastPublishedChat.current;
+            const clearingReconnect = last?.appStates.reconnectId && !payload.appStates.reconnectId &&
+                payload.domainStates.liveChatContext && last.domainStates.liveChatContext === payload.domainStates.liveChatContext;
+            if (!clearingReconnect) {
+                lastPublishedChat.current = payload;
+            }
             invalidatedChatIds.current = undefined;
         } else if (lastPublishedChat.current) {
             // Close and error cleanup clear the IDs before publication. A pending lookup

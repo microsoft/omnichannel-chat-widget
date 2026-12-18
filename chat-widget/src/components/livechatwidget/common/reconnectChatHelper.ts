@@ -87,6 +87,7 @@ const isReconnectTriggered = async (facadeChatSDK: FacadeChatSDK, props: ILiveCh
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const getChatReconnectContext = async (facadeChatSDK: FacadeChatSDK, chatConfig: ChatConfig, props: any, isAuthenticatedChat: boolean, dispatch: Dispatch<ILiveChatWidgetAction>) => {
+    const restore = cachedChatRestores.get(facadeChatSDK);
     try {
         TelemetryHelper.logSDKEvent(LogLevel.INFO, {
             Event: TelemetryEvent.GetChatReconnectContextSDKCallStarted,
@@ -111,6 +112,9 @@ const getChatReconnectContext = async (facadeChatSDK: FacadeChatSDK, chatConfig:
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     catch (error : any ) {
+        if (restore?.cancelled) {
+            return;
+        }
         checkContactIdError(error);
         TelemetryHelper.logSDKEvent(LogLevel.ERROR, {
             Event: TelemetryEvent.GetChatReconnectContextSDKCallFailed,
