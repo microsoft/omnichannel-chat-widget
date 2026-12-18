@@ -1042,8 +1042,10 @@ describe("cached chat restore on reload", () => {
         expect(localStorage.length).toBe(0);
     });
 
-    it.each(["old", "new"])("keeps the replacement when the %s chat resumes a legacy upgrade at the base write", paused => {
-        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `upgrade-${paused}` });
+    it.each(["old", "new"].flatMap(paused =>
+        ["base", "generation"].map(slot => ({ paused, slot }))
+    ))("keeps the replacement when the $paused chat resumes a legacy upgrade at the $slot write", ({ paused, slot }) => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `upgrade-${paused}-${slot}` });
         const first = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
         const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
         const old = read();
@@ -1052,7 +1054,7 @@ describe("cached chat restore on reload", () => {
         const write = Storage.prototype.setItem;
         let interrupted = false;
         jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
-            if (!interrupted && name === key) {
+            if (!interrupted && (slot === "base" ? name === key : name.startsWith(`${key}:generation:`))) {
                 interrupted = true;
                 other({ eventName: key, payload: paused === "old" ? next : old });
             }
@@ -1064,6 +1066,42 @@ describe("cached chat restore on reload", () => {
         next.appStates.isMinimized = true;
         other({ eventName: key, payload: next });
         expect(read().appStates.isMinimized).toBe(true);
+    });
+
+    it.each(["removal", "replacement", "recreate", "retry registration", "retry base"])("does not retry a legacy replacement across %s", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `upgrade-interrupt-${phase}` });
+        const store = defaultClientDataStoreProvider(30);
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const a = read();
+        const b = read();
+        b.domainStates.liveChatContext = { requestId: "B" };
+        const c = read();
+        c.domainStates.liveChatContext = { requestId: "C" };
+        const write = Storage.prototype.setItem;
+        let interrupted = false;
+        const spy = pauseCacheWrite(key, function (name, value) {
+            if (phase === "removal" || phase === "recreate") {
+                store.removeData(key);
+            }
+            if (phase !== "removal") {
+                save({ eventName: key, payload: phase === "replacement" ? c : a });
+            }
+            if (phase.startsWith("retry")) {
+                spy.mockImplementation(function (this: Storage, slot, item) {
+                    if (!interrupted && (phase === "retry base" ? slot === key : slot.startsWith(`${key}:generation:`))) {
+                        interrupted = true;
+                        store.removeData(key);
+                    }
+                    write.call(this, slot, item);
+                });
+            }
+            write.call(this, name, value);
+        });
+        const event = save({ eventName: key, payload: b });
+        expect(interrupted).toBe(phase.startsWith("retry"));
+        BroadcastService.getAnyMessage().next(event);
+        const expected = phase === "replacement" ? c : phase === "recreate" ? a : undefined;
+        expect(store.getData(key) ?? undefined).toBe(JSON.stringify(expected));
     });
 
     it("keeps a matching close when another tab upgrades the same legacy chat first", () => {
@@ -1400,7 +1438,7 @@ describe("cached chat restore on reload", () => {
         }
     });
 
-    it.each(["base", "reservation"].flatMap(pause =>
+    it.each(["base", "reservation", "generation"].flatMap(pause =>
         ["expiry", "removal", "replacement", "expiry then removal", "expiry then replacement"].map(phase => ({ pause, phase }))
     ))("resumes a same-chat refresh paused before the $pause write after $phase", ({ pause, phase }) => {
         const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `pending-renewal-${pause}-${phase}` });
@@ -1413,14 +1451,17 @@ describe("cached chat restore on reload", () => {
         const clock = jest.spyOn(Date, "now").mockReturnValue(now);
         save({ eventName: key, payload: next });
         next.appStates.isMinimized = true;
-        clock.mockReturnValue(now + 29 * 60000);
+        const startMinute = pause === "generation" ? 31 : 29;
+        clock.mockReturnValue(now + startMinute * 60000);
         const write = Storage.prototype.setItem;
         let paused = false;
         let duringCleanup: unknown;
         jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
-            if (!paused && (pause === "reservation" ? name.includes(":renewal:") : name === key)) {
+            const target = pause === "generation" ? name.startsWith(`${key}:generation:`) :
+                pause === "reservation" ? name.includes(":renewal:") : name === key;
+            if (!paused && target) {
                 paused = true;
-                clock.mockReturnValue(now + 31 * 60000);
+                clock.mockReturnValue(now + (startMinute + 2) * 60000);
                 if (phase.startsWith("expiry")) {
                     duringCleanup = store.getData(key);
                 }
@@ -1440,12 +1481,46 @@ describe("cached chat restore on reload", () => {
         BroadcastService.getAnyMessage().next(event);
         expect(store.getData(key) ?? undefined).toBe(JSON.stringify(expected));
         if (phase === "expiry") {
-            clock.mockReturnValue(now + 59 * 60000);
+            const deadline = now + (startMinute + 30) * 60000;
+            clock.mockReturnValue(deadline);
             expect(store.getData(key)).toBe(JSON.stringify(next));
-            clock.mockReturnValue(now + 59 * 60000 + 1);
+            clock.mockReturnValue(deadline + 1);
             expect(store.getData(key)).toBeFalsy();
             expect(Object.keys(localStorage).filter(name => name.startsWith(key))).toEqual([]);
         }
+    });
+
+    it("preserves a refresh announced after expiry selected the old generation for removal", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "before-announcement" });
+        const store = defaultClientDataStoreProvider(30);
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const next = read();
+        const now = Date.now();
+        const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+        save({ eventName: key, payload: next });
+        next.appStates.isMinimized = true;
+        clock.mockReturnValue(now + 31 * 60000);
+        const remove = Storage.prototype.removeItem;
+        let announced = false;
+        jest.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(function (this: Storage, name) {
+            // Resume a writer that captured minute 29 but did not announce itself until minute 31.
+            clock.mockReturnValueOnce(now + 29 * 60000);
+            const write = Storage.prototype.setItem;
+            jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(function (this: Storage, slot, value) {
+                announced = slot.startsWith(`${key}:writer:`) && Number(value) === now + 59 * 60000;
+                write.call(this, slot, value);
+            });
+            save({ eventName: key, payload: next });
+            remove.call(this, name);
+        });
+        const first = store.getData(key);
+        expect(announced).toBe(true);
+        expect(first).toBe(JSON.stringify(next));
+        expect(store.getData(key)).toBe(JSON.stringify(next));
+        clock.mockReturnValue(now + 59 * 60000);
+        expect(store.getData(key)).toBe(JSON.stringify(next));
+        clock.mockReturnValue(now + 59 * 60000 + 1);
+        expect(store.getData(key)).toBeFalsy();
     });
 
     it("cancels a refresh when explicit removal interrupts its initial cache read", () => {

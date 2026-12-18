@@ -161,7 +161,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             try {
                 const storage = isCookieAllowed() ? (storageType === StorageType.localStorage ? localStorage : sessionStorage) : undefined;
                 const hostKey = `${storageType}:${key}`;
-                const now = Date.now();
+                const started = Date.now();
+                const expiry = chat?.retry?.snapshot.expiry ?? started + ttlInMs;
                 const shared = storageType === StorageType.localStorage && !!chat;
                 const id = storage && shared && !chat.retry?.id ? newGuid() : undefined;
                 // Announce the write before reading a generation that expiry could retire.
@@ -169,7 +170,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 if (storage && shared && key && chat.ids.length && !chat.retry?.id) {
                     const name = `${writerPrefix(key)}${id}`;
                     try {
-                        storage.setItem(name, String(chat.retry?.snapshot.expiry ?? now + ttlInMs));
+                        storage.setItem(name, String(expiry));
                         writer = name;
                     } catch (error) {
                         TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
@@ -179,11 +180,14 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         });
                     }
                 }
+                // Cleanup that started before the announcement can already own the
+                // expired generation. Select a live one now, but keep the original TTL.
+                const now = writer ? Date.now() : started;
                 const { keys, generations, cached } = storage && shared ? readSharedChat(storage, key, now) : {
                     keys: [], generations: [],
                     cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
                 };
-                if (writer && storage?.getItem(writer) === null) {
+                if (writer && (expiry < now || storage?.getItem(writer) === null)) {
                     return true;
                 }
                 const current = cached && cached.expiry >= now ? cached : undefined;
@@ -231,10 +235,10 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     return false;
                 }
                 for (const id of newDiscards) {
-                    discardedIds[id] = now + ttlInMs;
+                    discardedIds[id] = started + ttlInMs;
                 }
                 const snapshot = {
-                    expiry: delayedReset ? current.expiry : chat?.retry?.snapshot.expiry ?? now + ttlInMs,
+                    expiry: delayedReset ? current.expiry : expiry,
                     ids: delayedReset ? currentIds : chat?.ids,
                     discardedIds: Object.keys(discardedIds).length ? discardedIds : undefined
                 };
@@ -257,7 +261,6 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     const replacement = shared && cached?.generation && cached.ids?.length && chat.ids.length &&
                         !chat.ids.some(id => cached.ids?.includes(id));
                     if (shared && (!generation || replacement || !current)) {
-                        releaseWriter();
                         generation = newGuid();
                         const marker = generationKey(key, generation);
                         // Expiry cleanup can see this marker before either copy of the new chat.
@@ -272,15 +275,22 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             throw error;
                         }
                         const legacyChanged = !cached?.generation && (latest?.data !== cached?.data || latest?.expiry !== cached?.expiry);
-                        if (latest?.generation !== cached?.generation || legacyChanged) {
+                        // Expiry can clear the old entry during registration. Explicit
+                        // removal also clears the writer, even before the new marker exists.
+                        const registered = writer && storage.getItem(writer) !== null;
+                        releaseWriter();
+                        const expiredRefresh = registered && !latest && !current && cached?.ids?.some(id => chat.ids.includes(id));
+                        if (!expiredRefresh && (latest?.generation !== cached?.generation || legacyChanged)) {
                             storage.removeItem(marker);
-                            if (replacement && !latest) {
+                            if (replacement && !chat.retry && !latest) {
                                 const retry = { revision: 1, expiry: snapshot.expiry };
                                 return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
                             }
-                            // Retry a matching close only against the observed upgrade. The
-                            // retry guard rejects a missing generation before registration.
-                            if (latest?.generation && latest.ids?.some(id => currentIds.includes(id) && newDiscards.includes(id))) {
+                            // Retry only against the same legacy chat, not a recreation
+                            // after removal. The retry guard pins the generation and revision.
+                            const upgraded = registered && !cached?.generation && currentIds.length > 0 && latest?.ids?.[0] === currentIds[0] &&
+                                !chat.ids.some(id => currentIds.includes(id));
+                            if (latest?.generation && (upgraded || latest.ids?.some(id => currentIds.includes(id) && newDiscards.includes(id)))) {
                                 const retry = { generation: latest.generation, revision: (latest.revision ?? 0) + 1, expiry: snapshot.expiry };
                                 return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
                             }
@@ -341,7 +351,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     if (shared && !checkpointSaved) {
                         // Cleanup can retire A while B is about to publish. Retry B only
                         // into an empty cache, never after its own base was removed.
-                        if (replacement && storage.getItem(generationKey(key, generation)) === null && storage.getItem(key) === strItem) {
+                        if (replacement && !chat.retry && storage.getItem(generationKey(key, generation)) === null && storage.getItem(key) === strItem) {
                             const retry = { revision: 1, expiry: snapshot.expiry };
                             return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
                         }
