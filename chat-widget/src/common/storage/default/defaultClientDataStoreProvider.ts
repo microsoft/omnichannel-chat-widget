@@ -185,7 +185,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                 }
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
-                const currentIds = current?.ids ?? ((chat?.discardedIds?.length || chat?.previousChatId) && typeof current?.data === "string"
+                const currentIds = current?.ids ?? ((shared || chat?.discardedIds?.length) && typeof current?.data === "string"
                     ? chatKeys(JSON.parse(current.data)) : []);
                 if (storage && shared && chat.previousChatId && currentIds.length &&
                     currentIds[0] !== chat.previousChatId && currentIds[0] !== chat.ids[0]) {
@@ -230,7 +230,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     if (shared && (!generation || replacement)) {
                         generation = newGuid();
                         const marker = generationKey(key, generation);
-                        storage.setItem(marker, "1");
+                        // Expiry cleanup can see this marker before either copy of the new chat.
+                        storage.setItem(marker, String(snapshot.expiry));
                         // Removal cannot retire a generation that did not exist yet. Recheck
                         // the original entry after registration, before publishing either copy.
                         let latest: ChatSnapshot | undefined;
@@ -310,7 +311,10 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     if (now > itemInJson.expiry) {
                         if (!Object.keys(mergeDiscards(now, itemInJson)).length) {
                             if (storageType === StorageType.localStorage) {
-                                removeSharedChat(storage, key, { keys, generations });
+                                // Retire the expired chat and obsolete markers, not a pending replacement.
+                                const expired = generationKey(key, itemInJson.generation);
+                                const retired = generations.filter(name => name === expired || Number(storage.getItem(name)) < now);
+                                removeSharedChat(storage, key, { keys, generations: retired });
                                 // Another tab can publish a replacement during removal.
                                 const afterRemoval = Date.now();
                                 const replacement = readSharedChat(storage, key, afterRemoval).cached;

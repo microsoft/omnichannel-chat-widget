@@ -946,6 +946,30 @@ describe("cached chat restore on reload", () => {
         expect(localStorage.length).toBe(0);
     });
 
+    it.each(["old", "new"])("keeps the replacement when the %s chat resumes a legacy upgrade at the base write", paused => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `upgrade-${paused}` });
+        const first = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const old = read();
+        const next = read();
+        next.domainStates.liveChatContext = { requestId: "next" };
+        const write = Storage.prototype.setItem;
+        let interrupted = false;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (!interrupted && name === key) {
+                interrupted = true;
+                other({ eventName: key, payload: paused === "old" ? next : old });
+            }
+            write.call(this, name, value);
+        });
+        first({ eventName: key, payload: paused === "old" ? old : next });
+        expect(interrupted).toBe(true);
+        expect(read().domainStates.liveChatContext).toEqual(next.domainStates.liveChatContext);
+        next.appStates.isMinimized = true;
+        other({ eventName: key, payload: next });
+        expect(read().appStates.isMinimized).toBe(true);
+    });
+
     it("keeps a matching close when another tab upgrades the same legacy chat first", () => {
         const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "upgrade-close" });
         const close = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
@@ -1207,6 +1231,60 @@ describe("cached chat restore on reload", () => {
         const expected = action === "close" ? undefined : action === "replacement" ? c : b;
         expect(read().domainStates.liveChatContext).toEqual(expected?.domainStates.liveChatContext);
         expect(first).toBe(JSON.stringify(b));
+    });
+
+    it("releases superseded generation markers when the replacement expires", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "expired-chain" });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const next = read();
+        next.domainStates.liveChatContext = { requestId: "next" };
+        save({ eventName: key, payload: read() });
+        save({ eventName: key, payload: next });
+        jest.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60000);
+        expect(defaultClientDataStoreProvider(30).getData(key)).toBeNull();
+        expect(Object.keys(localStorage).filter(name => name.startsWith(key))).toEqual([]);
+    });
+
+    it.each(["expiry", "removal"])("handles a replacement registered before %s reads the old base", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `registered-${phase}` });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const store = defaultClientDataStoreProvider(30);
+        const next = read();
+        next.domainStates.liveChatContext = { requestId: "next" };
+        save({ eventName: key, payload: read() });
+        jest.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60000);
+        const write = Storage.prototype.setItem;
+        const get = Storage.prototype.getItem;
+        let oldBase: string | null = null;
+        let first: unknown;
+        let interrupted = false;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (name === key) {
+                oldBase = get.call(this, key);
+            } else if (name.startsWith(`${key}:checkpoint:`)) {
+                interrupted = true;
+                if (phase === "expiry") {
+                    // The reader got A after B registered, then paused until B passed its generation check.
+                    const spy = jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, slot) {
+                        if (slot === key) {
+                            spy.mockRestore();
+                            return oldBase;
+                        }
+                        return get.call(this, slot);
+                    });
+                    first = store.getData(key);
+                } else {
+                    store.removeData(key);
+                }
+            }
+            write.call(this, name, value);
+        });
+        save({ eventName: key, payload: next });
+        expect(interrupted).toBe(true);
+        expect(read().domainStates.liveChatContext).toEqual(phase === "expiry" ? next.domainStates.liveChatContext : undefined);
+        if (phase === "expiry") {
+            expect(first).toBe(JSON.stringify(next));
+        }
     });
 
     it.each(["expiry", "removal"])("preserves a replacement saved during %s of a matching chat", phase => {
