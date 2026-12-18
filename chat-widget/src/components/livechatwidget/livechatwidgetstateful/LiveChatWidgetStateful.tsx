@@ -182,6 +182,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             if (state.appStates.conversationState === ConversationState.Active) {
                 cachedChatRestores.set(facadeChatSDK, { saved: state });
             }
+            const restore = cachedChatRestores.get(facadeChatSDK);
             try {
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
 
@@ -190,18 +191,20 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                     // React can publish cleanup after the restore record is gone.
                     invalidatedChatIds.current = chatKeys(state);
                 });
-                if (cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+                if (restore?.cancelled) {
                     return;
                 }
                 if (isChatValid === true) {
                     const reconnectTriggered = await isReconnectTriggered(facadeChatSDK, props, dispatch, setAdapter, initStartChat, state);
-                    if (!reconnectTriggered && !cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+                    if (!reconnectTriggered && !restore?.cancelled) {
                         await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams);
                     }
                     return;
                 }
             } finally {
-                cachedChatRestores.delete(facadeChatSDK);
+                if (cachedChatRestores.get(facadeChatSDK) === restore) {
+                    cachedChatRestores.delete(facadeChatSDK);
+                }
             }
 
             BroadcastService.postMessage({

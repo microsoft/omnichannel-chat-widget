@@ -119,6 +119,11 @@ const prepareStartChat = async (props: ILiveChatWidgetProps, facadeChatSDK: Faca
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const prepareStartChatInternal = async (props: ILiveChatWidgetProps, facadeChatSDK: FacadeChatSDK, state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any) => {
+    // The start guards exclude an in-flight SDK start, but not a cancelled lookup.
+    if (cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+        cachedChatRestores.delete(facadeChatSDK);
+    }
+
     // reconnect > chat from cache
     if (isReconnectEnabled(props.chatConfig) === true && !isPersistentEnabled(props.chatConfig)) {
         const shouldStartChatNormally = await handleChatReconnect(facadeChatSDK, props, dispatch, setAdapter, initStartChat, state);
@@ -536,6 +541,7 @@ const canStartPopoutChat = async (props: ILiveChatWidgetProps) => {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const checkIfConversationStillValid = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, state: ILiveChatWidgetContext, onInvalid: () => void): Promise<boolean> => {
+    const restore = cachedChatRestores.get(facadeChatSDK);
     const requestIdFromCache = state.domainStates?.liveChatContext?.requestId;
     const liveChatContext = state?.domainStates?.liveChatContext;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -547,6 +553,9 @@ const checkIfConversationStillValid = async (facadeChatSDK: FacadeChatSDK, dispa
     try {
         facadeChatSDK.getChatSDK().requestId = requestIdFromCache;
         conversationDetails = await getConversationDetailsCall(facadeChatSDK, liveChatContext);
+        if (restore?.cancelled) {
+            return false;
+        }
 
         const ended = conversationDetails?.state === LiveWorkItemState.Closed || conversationDetails?.state === LiveWorkItemState.WrapUp;
         if (Object.keys(conversationDetails).length === 0 || isNullOrUndefined(conversationDetails.state) || ended) {

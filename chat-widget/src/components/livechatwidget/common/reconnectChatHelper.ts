@@ -29,8 +29,9 @@ const handleChatReconnect = async (facadeChatSDK: FacadeChatSDK, props: ILiveCha
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const isAuthenticatedChat = (props.chatConfig?.LiveChatConfigAuthSettings as any)?.msdyn_javascriptclientfunction ? true : false;
     // Get chat reconnect context
+    const restore = cachedChatRestores.get(facadeChatSDK);
     const reconnectChatContext: IReconnectChatContext = await getChatReconnectContext(facadeChatSDK, props.chatConfig as ChatConfig, props, isAuthenticatedChat, dispatch) ?? {} as IReconnectChatContext;
-    if (cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+    if (restore?.cancelled) {
         return false;
     }
 

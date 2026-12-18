@@ -368,6 +368,56 @@ describe("cached chat restore on reload", () => {
         expect(sdk.startChat).not.toHaveBeenNthCalledWith(2, expect.objectContaining({ reconnectId: expect.anything() }));
     });
 
+    const closeDuringLookup = async (widgetId: string) => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId });
+        const saved = read();
+        let finishLookup!: (state: LiveWorkItemState) => void;
+        sdk.getConversationDetails.mockReturnValueOnce(new Promise(resolve => { finishLookup = state => resolve({ state }); }))
+            .mockResolvedValue({ state: LiveWorkItemState.Active });
+        const widget = render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.getConversationDetails).toHaveBeenCalledWith({ liveChatContext }));
+        TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+        await act(async () => {
+            BroadcastService.postMessage({ eventName: getWidgetEndChatEventName("org", widgetId, ""), payload: { runtimeId: "another-tab" } });
+        });
+        expect(read().appStates.conversationState).toBe(ConversationState.Closed);
+        expect(sdk.startChat).not.toHaveBeenCalled();
+        return { widget, sdk, key, read, saved, finishLookup };
+    };
+
+    it.each([LiveWorkItemState.Active, LiveWorkItemState.Closed])("allows a fresh start after another tab closes a pending lookup (late result: %s)", async state => {
+        const { sdk, widget, read, finishLookup } = await closeDuringLookup(`reopen-during-lookup-${state}`);
+        const fresh = { requestId: "fresh", chatToken: { chatId: "fresh-chat" } };
+        sdk.startChat.mockResolvedValueOnce(undefined);
+        sdk.createChatAdapter.mockResolvedValue({});
+        sdk.getChatToken.mockResolvedValue(fresh.chatToken);
+        sdk.getCurrentLiveChatContext.mockResolvedValue(fresh);
+        await act(async () => { fireEvent.click(widget.getByText("Start")); });
+        expect(sdk.startChat).toHaveBeenCalledTimes(1);
+        expect(sdk.startChat).not.toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: expect.anything() }));
+        expect(read().domainStates.liveChatContext).toEqual(fresh);
+
+        await act(async () => { finishLookup(state); });
+        expect(sdk.startChat).toHaveBeenCalledTimes(1);
+        expect(sdk.endChat).not.toHaveBeenCalled();
+        expect(read().appStates.conversationState).toBe(ConversationState.Active);
+        expect(read().domainStates.liveChatContext).toEqual(fresh);
+    });
+
+    it("keeps a newer restore pending when the closed chat's lookup returns", async () => {
+        const { sdk, widget, key, read, saved: newer, finishLookup } = await closeDuringLookup("reopen-with-new-restore");
+        newer.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        act(() => BroadcastService.postMessage({ eventName: key, payload: newer }));
+        await act(async () => { fireEvent.click(widget.getByText("Start")); });
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: newer.domainStates.liveChatContext }));
+        await act(async () => { finishLookup(LiveWorkItemState.Active); });
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SetCustomContext, payload: { topic: "new" } }));
+        expect(sdk.startChat).toHaveBeenCalledTimes(1);
+        expect(read().domainStates.liveChatContext).toEqual(newer.domainStates.liveChatContext);
+        expect(read().domainStates.customContext).toEqual({ topic: "new" });
+        expect(read().appStates.conversationState).toBe(ConversationState.Active);
+    });
+
     it.each([false, true])("releases a late SDK start after another tab closes the chat (signed out: %s)", async signedOut => {
         const widgetId = `close-during-start-${signedOut}`;
         const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId, signedOut });
