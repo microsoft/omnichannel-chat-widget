@@ -21,7 +21,9 @@ jest.mock("@microsoft/omnichannel-chat-components", () => Object.create(jest.req
 }));
 jest.mock("botframework-webchat", () => ({ Components: { Composer: ({ children }: React.PropsWithChildren) => children } }));
 jest.mock("./common/initWebChatComposer", () => ({ initWebChatComposer: jest.fn() }));
-jest.mock("./common/ChatAdapterShim", () => ({ ChatAdapterShim: class { chatAdapter = {}; addSubscriber = jest.fn(); } }));
+jest.mock("./common/ChatAdapterShim", () => ({
+    ChatAdapterShim: jest.fn((chatAdapter = {}) => ({ chatAdapter, addSubscriber: jest.fn() }))
+}));
 jest.mock("./common/setPostChatContextAndLoadSurvey", () => ({ setPostChatContextAndLoadSurvey: jest.fn() }));
 jest.mock("./common/registerTelemetryLoggers", () => ({ registerTelemetryLoggers: jest.fn() }));
 jest.mock("./common/createInternetConnectionChangeHandler", () => ({ createInternetConnectionChangeHandler: jest.fn() }));
@@ -40,6 +42,7 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
         getChatReconnectContext: jest.fn(),
         getPreChatSurvey: jest.fn(),
         startChat: jest.fn(() => new Promise<void>(() => undefined)),
+        endChat: jest.fn(),
         getCurrentLiveChatContext: jest.fn(),
         getChatToken: jest.fn(),
         createChatAdapter: jest.fn(() => new Promise(() => undefined)),
@@ -361,6 +364,37 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.liveChatContext).toBeUndefined();
         expect(read().domainStates.chatToken).toBeUndefined();
         expect(sdk.createChatAdapter).not.toHaveBeenCalled();
+    });
+
+    it.each(["start", "adapter", "token", "replacement context", "final context"])("stays closed when %s rejects after restore cancellation", async phase => {
+        const signedOut = phase === "replacement context";
+        const { sdk, props, read, post } = setup(false, ConversationState.Active, liveChatContext, { signedOut, widgetId: `reject-${phase}` });
+        let reject!: (reason: Error) => void;
+        const pending = new Promise<void>((_, fail) => { reject = fail; });
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.startChat.mockResolvedValue(undefined);
+        const adapter = { end: jest.fn() };
+        sdk.createChatAdapter.mockResolvedValue(adapter);
+        sdk.getChatToken.mockResolvedValue(liveChatContext.chatToken);
+        const blocked = phase === "start" ? sdk.startChat : phase === "adapter" ? sdk.createChatAdapter :
+            phase === "token" ? sdk.getChatToken : sdk.getCurrentLiveChatContext;
+        blocked.mockReturnValueOnce(pending);
+        const widget = render(<LiveChatWidget {...props} controlProps={{ ...props.controlProps, hideErrorUIPane: phase === "adapter" }} />);
+        await waitFor(() => expect(blocked).toHaveBeenCalled());
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.RaiseErrorEvent }));
+        expect(read().appStates.conversationState).toBe(ConversationState.Closed);
+        expect(widget.getByText("Start")).toBeDefined();
+        post.mockClear();
+        await act(async () => { reject(new Error("Late failure")); });
+        expect(read().appStates).toMatchObject({ conversationState: ConversationState.Closed, startChatFailed: false });
+        expect(widget.getByText("Start")).toBeDefined();
+        expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ eventName: BroadcastEvent.OnWidgetError }));
+        if (signedOut) {
+            expect(sdk.createChatAdapter).not.toHaveBeenCalled();
+        }
+        if (phase === "token") {
+            expect(adapter.end).toHaveBeenCalledTimes(1);
+        }
     });
 
     it.each([LiveWorkItemState.Closed, LiveWorkItemState.WrapUp])("keeps a visibility disconnect during and after a late restore (%s)", async status => {

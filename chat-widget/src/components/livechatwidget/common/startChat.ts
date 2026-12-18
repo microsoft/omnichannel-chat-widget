@@ -340,6 +340,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                     }
                     flushSync(() => dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: replacementContext }));
                 } catch (error) {
+                    if (restore?.cancelled) {
+                        return false;
+                    }
                     TelemetryHelper.logSDKEvent(LogLevel.WARN, {
                         Event: TelemetryEvent.StartChatMethodException,
                         Description: "Could not read the replacement chat context. Retry after adapter setup.",
@@ -353,6 +356,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             }
 
         } catch (error) {
+            if (cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+                return false;
+            }
             checkContactIdError(error);
             TelemetryHelper.logSDKEvent(LogLevel.ERROR, {
                 Event: TelemetryEvent.StartChatMethodException,
@@ -408,7 +414,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         updateTelemetryData(facadeChatSDK, dispatch);
         return true;
     } catch (ex) {
-        handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful);
+        if (!cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+            handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful);
+        }
         return false;
     } finally {
         if (persistedState) {
@@ -428,15 +436,20 @@ const createAdapterAndSubscribe = async (facadeChatSDK: FacadeChatSDK, dispatch:
     }
     setAdapter(newAdapter);
 
-    const chatToken = await facadeChatSDK?.getChatToken();
-    if (restore?.cancelled) {
-        newAdapter?.end?.();
-        setAdapter(undefined);
-        return;
-    }
-    dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: chatToken });
-    if (chatToken?.chatId && chatToken?.visitorId) {
-        newAdapter?.activity$?.subscribe(createOnNewAdapterActivityHandler(chatToken.chatId, chatToken.visitorId, startTime));
+    try {
+        const chatToken = await facadeChatSDK?.getChatToken();
+        if (restore?.cancelled) {
+            return;
+        }
+        dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: chatToken });
+        if (chatToken?.chatId && chatToken?.visitorId) {
+            newAdapter?.activity$?.subscribe(createOnNewAdapterActivityHandler(chatToken.chatId, chatToken.visitorId, startTime));
+        }
+    } finally {
+        if (restore?.cancelled) {
+            newAdapter?.end?.();
+            setAdapter(undefined);
+        }
     }
 };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
