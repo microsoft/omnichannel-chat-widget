@@ -1,7 +1,7 @@
 import { BroadcastEvent, ConversationStage, LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 import { Constants, LiveWorkItemState, WidgetLoadTelemetryMessage } from "../../../common/Constants";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
-import { checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
+import { ChatCacheBusyError, checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
 import { handleChatReconnect, isPersistentEnabled, isReconnectEnabled } from "./reconnectChatHelper";
 import { forceEndChat, handleStartChatError, logStartChatComplete, logWidgetLoadComplete } from "./startChatErrorHandler";
 
@@ -132,13 +132,18 @@ const prepareStartChatInternal = async (props: ILiveChatWidgetProps, facadeChatS
         }
     }
 
-    // Check if there is any active popout chats in cache
-    if (await canStartPopoutChat(props)) {
-        return;
-    }
-
-    // Can connect to existing chat session
-    if (await canConnectToExistingChat(props, facadeChatSDK, state, dispatch, setAdapter)) {
+    try {
+        if (await canStartPopoutChat(props) || await canConnectToExistingChat(props, facadeChatSDK, state, dispatch, setAdapter)) {
+            return;
+        }
+    } catch (error) {
+        if (!(error instanceof ChatCacheBusyError)) {
+            throw error;
+        }
+        TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
+            Event: TelemetryEvent.ClientDataStoreProviderFailed,
+            Description: "Chat start deferred because the chat cache changed during the read."
+        });
         return;
     }
 
@@ -463,7 +468,7 @@ const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatS
         return false;
     }
 
-    const persistedState = getStateFromCache(getWidgetCacheIdfromProps(props));
+    const persistedState = getStateFromCache(getWidgetCacheIdfromProps(props), undefined, true);
 
     //Connect to only active chat session
     if (persistedState &&
@@ -524,7 +529,7 @@ const canStartPopoutChat = async (props: ILiveChatWidgetProps) => {
     const popoutWidgetInstanceId = getWidgetCacheIdfromProps(props, true);
 
     if (!isNullOrEmptyString(popoutWidgetInstanceId)) {
-        const persistedState = getStateFromCache(popoutWidgetInstanceId);
+        const persistedState = getStateFromCache(popoutWidgetInstanceId, undefined, true);
 
         if (persistedState &&
             !isUndefinedOrEmpty(persistedState?.domainStates?.liveChatContext) &&

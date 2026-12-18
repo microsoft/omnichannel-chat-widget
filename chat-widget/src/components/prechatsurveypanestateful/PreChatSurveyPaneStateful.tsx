@@ -1,7 +1,7 @@
 import { HtmlAttributeNames, Regex } from "../../common/Constants";
 import { ConversationStage, LogLevel, TelemetryEvent } from "../../common/telemetry/TelemetryConstants";
 import React, { Dispatch, FocusEvent, useEffect, useRef, useState } from "react";
-import { createTimer, extractPreChatSurveyResponseValues, findAllFocusableElement, getStateFromCache, getWidgetCacheId, isUndefinedOrEmpty, parseAdaptiveCardPayload } from "../../common/utils";
+import { ChatCacheBusyError, createTimer, extractPreChatSurveyResponseValues, findAllFocusableElement, getStateFromCache, getWidgetCacheId, isUndefinedOrEmpty, parseAdaptiveCardPayload } from "../../common/utils";
 
 import { ConversationState } from "../../contexts/common/ConversationState";
 import { ILiveChatWidgetAction } from "../../contexts/common/ILiveChatWidgetAction";
@@ -129,7 +129,7 @@ export const PreChatSurveyPaneStateful = (props: IPreChatSurveyPaneStatefulParam
             try {
                 const widgetInstanceId = getWidgetCacheId(state.domainStates?.telemetryInternalData?.orgId ?? "",
                     state.domainStates.telemetryInternalData?.widgetId ?? "", state.domainStates.widgetInstanceId ?? "");
-                const persistedState = getStateFromCache(widgetInstanceId);
+                const persistedState = getStateFromCache(widgetInstanceId, undefined, true);
                 let optionalParams: StartChatOptionalParams = {};
 
                 //Connect to Active chats and chat is not popout
@@ -153,7 +153,13 @@ export const PreChatSurveyPaneStateful = (props: IPreChatSurveyPaneStatefulParam
                     await initStartChat(optionalParams);
                 }
             } catch (ex) {
-
+                if (ex instanceof ChatCacheBusyError) {
+                    TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
+                        Event: TelemetryEvent.ClientDataStoreProviderFailed,
+                        Description: "Pre-chat submission deferred because the chat cache changed during the read."
+                    });
+                    return;
+                }
                 TelemetryHelper.logActionEvent(LogLevel.ERROR, {
                     Event: TelemetryEvent.PreChatSurveyStartChatMethodFailed,
                     Description: "PreChat survey start chat failed.",

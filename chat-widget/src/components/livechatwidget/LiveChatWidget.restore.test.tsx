@@ -1915,17 +1915,31 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates.isMinimized).toBe(true);
     });
 
-    it.each(["stable", "removed", "busy"])("defers initialization across repeated checkpoint rotations (%s)", async phase => {
-        const { sdk, key, props, post, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `rotating-${phase}` });
+    it("ignores an expired legacy base over a live replacement checkpoint", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "legacy-expired" });
+        const old = read();
+        const newer = read();
+        newer.domainStates.liveChatContext = { requestId: "replacement" };
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
-        const latest = read();
+        save({ eventName: key, payload: newer });
+        const now = Date.now();
+        const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+        localStorage.setItem(key, JSON.stringify({ data: JSON.stringify(old), expiry: now - 1 }));
+        expect(read().domainStates.liveChatContext).toEqual(newer.domainStates.liveChatContext);
+        expect(read().domainStates.liveChatContext).toEqual(newer.domainStates.liveChatContext);
+        clock.mockReturnValue(now + 30 * 60000 + 1);
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+    });
+
+    function rotateCheckpoints(key: string, latest: ReturnType<typeof getLiveChatWidgetContextInitialState>, limit: number) {
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
         save({ eventName: key, payload: latest });
         const get = Storage.prototype.getItem;
         let rotating = false;
         let rotations = 0;
         const spy = jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
             const value = get.call(this, name);
-            if (!rotating && name === key && rotations < (phase === "busy" ? 100 : 3)) {
+            if (!rotating && name === key && rotations < limit) {
                 rotating = true;
                 latest.domainStates.liveChatContext = { requestId: `chat-${++rotations}` };
                 save({ eventName: key, payload: latest });
@@ -1933,11 +1947,70 @@ describe("cached chat restore on reload", () => {
             }
             return value;
         });
+        return { spy, count: () => rotations };
+    }
+
+    it.each(["button", "popout", "prechat"])("does not start a second chat while the %s cache is busy", async entry => {
+        const { sdk, props, key, post, read } = setup(false, ConversationState.Closed, undefined, { widgetId: `busy-${entry}` });
+        const widget = render(<LiveChatWidget {...props} />);
+        if (entry === "prechat") {
+            sdk.getPreChatSurvey.mockResolvedValueOnce(JSON.stringify({ type: "AdaptiveCard", body: [] }));
+            fireEvent.click(widget.getByText("Start"));
+            await widget.findByText("Submit");
+        }
+        const target = entry === "popout" ? getWidgetCacheIdfromProps(props, true) : key;
+        const latest = read();
+        latest.appStates.conversationState = ConversationState.Active;
+        latest.domainStates.liveChatContext = liveChatContext;
+        const { spy, count } = rotateCheckpoints(target, latest, 100);
+        const start = () => fireEvent.click(widget.getByText(entry === "prechat" ? "Submit" : "Start"));
+        await act(async () => { start(); });
+        expect(sdk.startChat).not.toHaveBeenCalled();
+        expect(count()).toBe(3);
+        const popout = expect.objectContaining({ eventName: BroadcastEvent.InitiateStartChatInPopoutMode });
+        expect(post).not.toHaveBeenCalledWith(popout);
+        spy.mockRestore();
+        await act(async () => { start(); });
+        if (entry === "popout") {
+            expect(post).toHaveBeenCalledWith(popout);
+            expect(sdk.startChat).not.toHaveBeenCalled();
+        } else {
+            expect(sdk.startChat).toHaveBeenCalledTimes(1);
+            expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: latest.domainStates.liveChatContext }));
+        }
+    });
+
+    it("continues to the embedded chat after a non-contention popout read failure", async () => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Closed, undefined, { widgetId: "popout-error" });
+        const widget = render(<LiveChatWidget {...props} />);
+        const saved = read();
+        saved.appStates.conversationState = ConversationState.Active;
+        saved.domainStates.liveChatContext = liveChatContext;
+        registerBroadcastServiceForStorage(key, 30, StorageType.localStorage)({ eventName: key, payload: saved });
+        const popout = getWidgetCacheIdfromProps(props, true);
+        const get = Storage.prototype.getItem;
+        const error = new Error("popout storage failed");
+        const log = jest.spyOn(console, "log").mockImplementation(() => undefined);
+        jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
+            if (name === popout) {
+                throw error;
+            }
+            return get.call(this, name);
+        });
+        await act(async () => { fireEvent.click(widget.getByText("Start")); });
+        expect(log).toHaveBeenCalledWith(error);
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+    });
+
+    it.each(["stable", "removed", "busy"])("defers initialization across repeated checkpoint rotations (%s)", async phase => {
+        const { sdk, key, props, post, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `rotating-${phase}` });
+        const latest = read();
+        const { spy, count } = rotateCheckpoints(key, latest, phase === "busy" ? 100 : 3);
         sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
         jest.useFakeTimers();
         try {
             render(<LiveChatWidget {...props} />);
-            expect(rotations).toBe(3);
+            expect(count()).toBe(3);
             expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ eventName: key,
                 payload: expect.objectContaining({ appStates: expect.objectContaining({ conversationState: ConversationState.Closed }) }) }));
             if (phase === "removed") {
@@ -1945,11 +2018,11 @@ describe("cached chat restore on reload", () => {
             }
             await act(async () => { jest.advanceTimersByTime(5000); });
             if (phase === "busy") {
-                const attempts = rotations;
+                const attempts = count();
                 expect(attempts).toBeGreaterThan(3);
                 expect(attempts).toBeLessThan(100);
                 await act(async () => { jest.advanceTimersByTime(60000); });
-                expect(rotations).toBe(attempts);
+                expect(count()).toBe(attempts);
                 expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ eventName: key }));
                 spy.mockRestore();
                 act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
@@ -2125,6 +2198,82 @@ describe("cached chat restore on reload", () => {
         expect(atStart?.domainStates.liveChatContext).toBeUndefined();
         expect(atAdapter?.domainStates.liveChatContext).toEqual(replacement);
         expect(atAdapter?.appStates.conversationState).toBe(ConversationState.Active);
+    });
+
+    it.each(["removed", "newer legacy", "newer checkpoint", "unchanged"])("protects a quota-limited sign-out replacement (%s)", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `replacement-full-${phase}`, signedOut: true });
+        const old = read();
+        const next = read();
+        next.domainStates.liveChatContext = { requestId: "next" };
+        const newer = read();
+        newer.domainStates.liveChatContext = { requestId: "newer" };
+        const reset = { eventName: key, payload: { domainStates: {}, appStates: { conversationState: ConversationState.Loading } } };
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const store = defaultClientDataStoreProvider(30);
+        const write = Storage.prototype.setItem;
+        let replacing = false;
+        let interrupted = false;
+        const spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (this.getItem(name) === null) {
+                if (replacing && name.startsWith(`${key}:generation:`)) {
+                    interrupted = true;
+                    if (phase === "removed") {
+                        store.removeData(key);
+                    } else if (phase === "newer legacy") {
+                        write.call(this, key, JSON.stringify({ data: JSON.stringify(newer), expiry: Date.now() + 60000 }));
+                    }
+                }
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            }
+            if (replacing && phase === "newer checkpoint") {
+                spy.mockRestore();
+                save({ eventName: key, payload: newer }, old);
+            }
+            write.call(this, name, value);
+        });
+        const delayed = save(reset, old);
+        replacing = true;
+        const event = save({ eventName: key, payload: next }, phase === "unchanged" ? undefined : old);
+        expect(interrupted).toBe(true);
+        if (phase === "unchanged") {
+            expect(read().domainStates.liveChatContext).toEqual(next.domainStates.liveChatContext);
+        }
+        spy.mockRestore();
+        BroadcastService.getAnyMessage().next(event);
+        BroadcastService.getAnyMessage().next(delayed);
+        if (phase === "removed") {
+            expect(store.getData(key)).toBeFalsy();
+        } else {
+            const expected = phase === "unchanged" ? next : newer;
+            expect(read().domainStates.liveChatContext).toEqual(expected.domainStates.liveChatContext);
+            BroadcastService.getAnyMessage().next({ eventName: key, payload: old });
+            expect(read().domainStates.liveChatContext).toEqual(expected.domainStates.liveChatContext);
+        }
+    });
+
+    it("reloads only the sign-out replacement during adapter setup when quota blocks new keys", async () => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "full-reload", signedOut: true });
+        const old = read();
+        const replacement = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getCurrentLiveChatContext.mockResolvedValue(replacement);
+        sdk.startChat.mockResolvedValueOnce(undefined);
+        const write = Storage.prototype.setItem;
+        const spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (this.getItem(name) === null) {
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            }
+            write.call(this, name, value);
+        });
+        const first = render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.createChatAdapter).toHaveBeenCalled());
+        first.unmount();
+        expect(read().appStates.isUserAuthenticated).toBe(false);
+        expect(read().domainStates.liveChatContext).toEqual(replacement);
+        spy.mockRestore();
+        BroadcastService.getAnyMessage().next({ eventName: key, payload: old });
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: replacement }));
     });
 
     it.each(["reset", "replacement"])("reloads before the sign-out %s broadcast reaches storage", async phase => {

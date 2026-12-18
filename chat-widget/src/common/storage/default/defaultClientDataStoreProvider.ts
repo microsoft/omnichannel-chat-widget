@@ -131,7 +131,7 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
             latest = snapshot;
         }
     }
-    if (base && base.revision === undefined && typeof base.data === "string") {
+    if (base && base.expiry >= now && base.revision === undefined && typeof base.data === "string") {
         // Legacy bundles still write the original { data, expiry } envelope.
         const ids = chatKeys(JSON.parse(base.data));
         if (!ids.some(id => discardedIds[id])) {
@@ -143,24 +143,37 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
 
 const quotaExceeded = (error: unknown) => error instanceof DOMException && error.name === "QuotaExceededError";
 
-// Try the existing key, then just the discard markers. Recheck ownership after each quota failure.
-const resetLegacyChat = (storage: Storage, key: string, data: unknown, expiry: number, discardedIds: Record<string, number>) => {
+// Only a reset can shrink to just its discard markers. A replacement needs its full context.
+const saveLegacyChat = (storage: Storage, key: string, data: unknown, expiry: number, discardedIds: Record<string, number>,
+    replacement?: { previous: ChatSnapshot; ids: string[] }) => {
     for (const compact of [false, true]) {
         const now = Date.now();
         const { cached } = readSharedChat(storage, key, now);
-        if (!cached || expiry < now || typeof cached.data !== "string") {
+        if (!cached || expiry < now) {
             return;
         }
         if (cached.generation) {
+            if (replacement) {
+                return;
+            }
             // Another tab upgraded the entry. Use the normal revision-guarded reset.
             return { generation: cached.generation, revision: (cached.revision ?? 0) + 1, expiry };
         }
         // Revision zero contributes discards but cannot outrank a checkpoint
         // published between this read and the base write, unlike an unversioned entry.
         const fallback = { revision: 0, discardedIds: mergeDiscards(now, cached, { discardedIds, expiry }) };
-        const ids = cached.ids ?? chatKeys(JSON.parse(cached.data));
-        if (ids.length && !ids.some(id => fallback.discardedIds[id])) {
+        const ids = cached.ids ?? (typeof cached.data === "string" ? chatKeys(JSON.parse(cached.data)) : []);
+        if (replacement?.ids.some(id => fallback.discardedIds[id])) {
+            return;
+        }
+        if (ids.length && !ids.some(id => fallback.discardedIds[id] || replacement?.ids.includes(id))) {
             storage.setItem(key, JSON.stringify({ ...cached, ...fallback }));
+            return;
+        }
+        if (replacement) {
+            if (cached.expiry === replacement.previous.expiry && cached.data === replacement.previous.data) {
+                storage.setItem(key, JSON.stringify({ data, expiry, ...fallback }));
+            }
             return;
         }
         try {
@@ -315,10 +328,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         try {
                             storage.setItem(marker, String(snapshot.expiry));
                         } catch (error) {
-                            if (!quotaExceeded(error) || !current || current.generation || chat.ids.length || !newDiscards.length) {
+                            if (!quotaExceeded(error) || !current || current.generation || !snapshot.discardedIds ||
+                                (!chat.ids.length && !newDiscards.length)) {
                                 throw error;
                             }
-                            const retry = resetLegacyChat(storage, key, data, expiry, discardedIds);
+                            const retry = saveLegacyChat(storage, key, data, expiry, discardedIds,
+                                chat.ids.length ? { previous: current, ids: chat.ids } : undefined);
                             return retry ? dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } }) : true;
                         }
                         // Removal cannot retire a generation that did not exist yet. Recheck

@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- [Bug] An expired legacy entry no longer hides a saved replacement chat. If the cache changes during chat selection, the widget stops the start attempt instead of opening a second chat. After sign-out, the widget can save the replacement in the existing cache key when quota blocks new keys. (AB#6872689)
 - [Bug] A reload waits for a stable chat cache before it publishes widget state. Sign-out clears the previous chat even if storage quota blocks a new cache key. (AB#6872689)
 - [Bug] After the SDK ends a persistent chat on a legacy React root, a delayed reconnect ID cannot reopen that chat or replace a newer one. (AB#6872689)
 - [Bug] If the browser blocks storage, an older broadcast from the same tab no longer replaces newer chat context or minimize state. A canceled reconnect lookup no longer clears the replacement chat's authentication token. (AB#6872689)
