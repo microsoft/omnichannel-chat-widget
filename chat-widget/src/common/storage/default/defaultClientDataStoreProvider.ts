@@ -65,13 +65,15 @@ const mergeDiscards = (now: number, ...snapshots: (ChatSnapshot | undefined)[]) 
 };
 
 const generationKey = (key: string, generation = "") => `${key}:generation:${generation}`;
+const writerPrefix = (key: string) => `${key}:writer:`;
 
 const sharedKeys = (storage: Storage, key: string) => {
     const names = Object.keys(storage);
     const prefix = generationKey(key);
+    const writers = writerPrefix(key);
     return {
         keys: names.filter(name => name.startsWith(`${key}:checkpoint:`)),
-        generations: names.filter(name => name.startsWith(prefix))
+        generations: names.filter(name => name.startsWith(prefix) || name.startsWith(writers))
     };
 };
 
@@ -149,15 +151,41 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
         setData: (key, data, chat) => {
             let committed = false;
             let pending: CheckpointRetry | undefined;
+            let writer: string | undefined;
+            const releaseWriter = () => {
+                if (writer) {
+                    localStorage.removeItem(writer);
+                    writer = undefined;
+                }
+            };
             try {
                 const storage = isCookieAllowed() ? (storageType === StorageType.localStorage ? localStorage : sessionStorage) : undefined;
                 const hostKey = `${storageType}:${key}`;
                 const now = Date.now();
                 const shared = storageType === StorageType.localStorage && !!chat;
+                const id = storage && shared && !chat.retry?.id ? newGuid() : undefined;
+                // Announce the write before reading a generation that expiry could retire.
+                // Explicit removal can cancel this writer even while it reads the cache.
+                if (storage && shared && key && chat.ids.length && !chat.retry?.id) {
+                    const name = `${writerPrefix(key)}${id}`;
+                    try {
+                        storage.setItem(name, String(chat.retry?.snapshot.expiry ?? now + ttlInMs));
+                        writer = name;
+                    } catch (error) {
+                        TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
+                            Event: TelemetryEvent.ClientDataStoreProviderFailed,
+                            ExceptionDetails: error,
+                            Description: "Unable to reserve a chat cache write."
+                        });
+                    }
+                }
                 const { keys, generations, cached } = storage && shared ? readSharedChat(storage, key, now) : {
                     keys: [], generations: [],
                     cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
                 };
+                if (writer && storage?.getItem(writer) === null) {
+                    return true;
+                }
                 const current = cached && cached.expiry >= now ? cached : undefined;
                 if (chat?.retry?.id) {
                     // Repair only the missing immutable checkpoint. Replaying setData as a new
@@ -229,6 +257,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     const replacement = shared && cached?.generation && cached.ids?.length && chat.ids.length &&
                         !chat.ids.some(id => cached.ids?.includes(id));
                     if (shared && (!generation || replacement || !current)) {
+                        releaseWriter();
                         generation = newGuid();
                         const marker = generationKey(key, generation);
                         // Expiry cleanup can see this marker before either copy of the new chat.
@@ -268,7 +297,6 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     };
                     const item = { data: delayedReset ? current.data : data, ...metadata };
                     const strItem = JSON.stringify(item);
-                    const id = shared ? newGuid() : undefined;
                     const checkpoint = `${key}:checkpoint:${id}`;
                     // Reserve a live generation until the refreshed base is visible. Never
                     // recreate the generation itself: explicit removal must fence this write.
@@ -279,6 +307,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         try {
                             if (renewal) {
                                 storage.setItem(renewal, String(snapshot.expiry));
+                                releaseWriter();
                             } else {
                                 // Expiry may already have selected the base for deletion.
                                 storage.setItem(checkpoint, strItem);
@@ -340,6 +369,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     ExceptionDetails: error,
                     Description: committed || chat?.retry ? "Unable to update the chat cache checkpoints." : "Unable to store data in the client cache."
                 });
+            } finally {
+                releaseWriter();
             }
             return pending ?? committed;
         },
@@ -357,7 +388,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                                 // Retire the expired chat and obsolete markers, not a pending replacement.
                                 const expired = generationKey(key, itemInJson.generation);
                                 // A reservation that disappeared since the read can already have published its base.
-                                const renewing = generations.some(name => name.startsWith(`${expired}:renewal:`) &&
+                                const renewing = generations.some(name => (name.startsWith(writerPrefix(key)) || name.startsWith(`${expired}:renewal:`)) &&
                                     Number(storage.getItem(name) ?? Infinity) >= now);
                                 const retired = generations.filter(name => name === expired ? !renewing : Number(storage.getItem(name)) < now);
                                 removeSharedChat(storage, key, { keys, generations: retired }, now);

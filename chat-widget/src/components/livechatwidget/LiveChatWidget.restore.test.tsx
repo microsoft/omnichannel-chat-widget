@@ -85,6 +85,20 @@ function setup(outsideOperatingHours: boolean, conversationState: ConversationSt
     return { sdk, props, key, post, read: () => getLiveChatWidgetContextInitialState(props) };
 }
 
+// Pause after the cache read, not when the writer first announces itself.
+function pauseCacheWrite(key: string, pause: (this: Storage, name: string, value: string) => void) {
+    const write = Storage.prototype.setItem;
+    const spy = jest.spyOn(Storage.prototype, "setItem");
+    spy.mockImplementation(function (this: Storage, name, value) {
+        if (name !== key && !name.startsWith(`${key}:generation:`)) {
+            return write.call(this, name, value);
+        }
+        spy.mockImplementation(write);
+        pause.call(this, name, value);
+    });
+    return spy;
+}
+
 describe("cached chat restore on reload", () => {
     const originalTelemetry = TelemetryManager.InternalTelemetryData;
     afterEach(() => {
@@ -864,8 +878,7 @@ describe("cached chat restore on reload", () => {
         const write = Storage.prototype.setItem;
         let delayed!: ReturnType<typeof second>;
         let failed = false;
-        const spy = jest.spyOn(Storage.prototype, "setItem");
-        spy.mockImplementationOnce(function (this: Storage, name, value) {
+        const spy = pauseCacheWrite(key, function (name, value) {
             spy.mockImplementation(function (this: Storage, slot, item) {
                 if (failed || !slot.startsWith(`${key}:checkpoint:`)) {
                     return write.call(this, slot, item);
@@ -906,9 +919,8 @@ describe("cached chat restore on reload", () => {
 
         // Pause A after it read B, then let cleanup save B only at the original key.
         const write = Storage.prototype.setItem;
-        const spy = jest.spyOn(Storage.prototype, "setItem");
         let retry!: ReturnType<typeof other>;
-        spy.mockImplementationOnce(function (this: Storage, name, value) {
+        const spy = pauseCacheWrite(key, function (name, value) {
             spy.mockImplementationOnce(write).mockImplementationOnce(() => {
                 throw new DOMException("Quota exceeded", "QuotaExceededError");
             });
@@ -1074,10 +1086,11 @@ describe("cached chat restore on reload", () => {
     it("does not replay a failed legacy upgrade after removal", () => {
         const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "upgrade-quota" });
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
-        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+        pauseCacheWrite(key, () => {
             throw new DOMException("Quota exceeded", "QuotaExceededError");
         });
         const event = save({ eventName: key, payload: read() });
+        expect(event.retryCheckpoint).toBeDefined();
         defaultClientDataStoreProvider(30).removeData(key);
         BroadcastService.getAnyMessage().next(event);
         expect(read().domainStates.liveChatContext).toBeUndefined();
@@ -1140,7 +1153,7 @@ describe("cached chat restore on reload", () => {
         const cleanup = { eventName: key, payload: { domainStates: {}, appStates: {} } };
         const update = { eventName: key, payload: newer };
         const write = Storage.prototype.setItem;
-        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(function (this: Storage, name, value) {
+        pauseCacheWrite(key, function (name, value) {
             if (phase === "update") {
                 second(update);
             } else {
@@ -1173,8 +1186,7 @@ describe("cached chat restore on reload", () => {
         b.appStates.isMinimized = true;
         const write = Storage.prototype.setItem;
         let replaced = false;
-        const spy = jest.spyOn(Storage.prototype, "setItem");
-        spy.mockImplementationOnce(function (this: Storage, name, value) {
+        const spy = pauseCacheWrite(key, function (name, value) {
             if (phase === "cleanup") {
                 other(update);
             } else {
@@ -1388,8 +1400,10 @@ describe("cached chat restore on reload", () => {
         }
     });
 
-    it.each(["expiry", "removal", "replacement", "expiry then removal", "expiry then replacement"])("resumes an in-flight same-chat refresh after %s", phase => {
-        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `pending-renewal-${phase}` });
+    it.each(["base", "reservation"].flatMap(pause =>
+        ["expiry", "removal", "replacement", "expiry then removal", "expiry then replacement"].map(phase => ({ pause, phase }))
+    ))("resumes a same-chat refresh paused before the $pause write after $phase", ({ pause, phase }) => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `pending-renewal-${pause}-${phase}` });
         const store = defaultClientDataStoreProvider(30);
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
         const next = read();
@@ -1404,7 +1418,7 @@ describe("cached chat restore on reload", () => {
         let paused = false;
         let duringCleanup: unknown;
         jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
-            if (!paused && (name === key || name.startsWith(`${key}:checkpoint:`))) {
+            if (!paused && (pause === "reservation" ? name.includes(":renewal:") : name === key)) {
                 paused = true;
                 clock.mockReturnValue(now + 31 * 60000);
                 if (phase.startsWith("expiry")) {
@@ -1426,9 +1440,35 @@ describe("cached chat restore on reload", () => {
         BroadcastService.getAnyMessage().next(event);
         expect(store.getData(key) ?? undefined).toBe(JSON.stringify(expected));
         if (phase === "expiry") {
+            clock.mockReturnValue(now + 59 * 60000);
+            expect(store.getData(key)).toBe(JSON.stringify(next));
             clock.mockReturnValue(now + 59 * 60000 + 1);
             expect(store.getData(key)).toBeFalsy();
+            expect(Object.keys(localStorage).filter(name => name.startsWith(key))).toEqual([]);
         }
+    });
+
+    it("cancels a refresh when explicit removal interrupts its initial cache read", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "removed-during-read" });
+        const store = defaultClientDataStoreProvider(30);
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const next = read();
+        save({ eventName: key, payload: next });
+        next.appStates.isMinimized = true;
+        const get = Storage.prototype.getItem;
+        let removed = false;
+        jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
+            if (!removed && name === key) {
+                removed = true;
+                store.removeData(key);
+            }
+            return get.call(this, name);
+        });
+        const event = save({ eventName: key, payload: next });
+        expect(removed).toBe(true);
+        BroadcastService.getAnyMessage().next(event);
+        expect(store.getData(key)).toBeFalsy();
+        expect(Object.keys(localStorage).filter(name => name.startsWith(key))).toEqual([]);
     });
 
     it("refreshes the existing base when quota blocks new storage keys", () => {
@@ -1634,7 +1674,7 @@ describe("cached chat restore on reload", () => {
         const write = Storage.prototype.setItem;
         let interrupted = false;
         let restored: ReturnType<typeof read> | undefined;
-        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(function (this: Storage, name, value) {
+        pauseCacheWrite(key, function (name, value) {
             jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, slot) {
                 if (!interrupted && (phase === "base" ? slot === key : slot.startsWith(`${key}:checkpoint:`))) {
                     interrupted = true;
@@ -1678,7 +1718,7 @@ describe("cached chat restore on reload", () => {
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
         const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
         const write = Storage.prototype.setItem;
-        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(function (this: Storage, name, value) {
+        pauseCacheWrite(key, function (name, value) {
             other({ eventName: key, payload: { ...old, domainStates: { ...old.domainStates, liveChatContext: undefined } } }, old);
             if (phase === "replacement") {
                 other({ eventName: key, payload: replacement }, old);
