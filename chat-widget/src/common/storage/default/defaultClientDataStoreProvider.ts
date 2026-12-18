@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { ChatCacheBusyError, newGuid } from "../../utils";
 import { LogLevel, TelemetryEvent } from "../../telemetry/TelemetryConstants";
 
 import type { IContextDataStore } from "../../interfaces/IContextDataStore";
@@ -7,7 +8,6 @@ import { StorageType } from "../../Constants";
 import { TelemetryHelper } from "../../telemetry/TelemetryHelper";
 import { chatKeys } from "./chatKeys";
 import { inMemoryDataStore } from "./defaultInMemoryDataStore";
-import { newGuid } from "../../utils";
 
 export const isCookieAllowed = () => {
     try {
@@ -109,7 +109,7 @@ const readCheckpoints = (storage: Storage, key: string) => {
         }
         observed = current;
     }
-    throw new Error("Chat cache checkpoints changed during each read attempt.");
+    throw new ChatCacheBusyError("Chat cache checkpoints changed during each read attempt.");
 };
 
 const readSharedChat = (storage: Storage, key: string, now: number) => {
@@ -139,6 +139,39 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
         }
     }
     return { keys, generations, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
+};
+
+const quotaExceeded = (error: unknown) => error instanceof DOMException && error.name === "QuotaExceededError";
+
+// Try the existing key, then just the discard markers. Recheck ownership after each quota failure.
+const resetLegacyChat = (storage: Storage, key: string, data: unknown, expiry: number, discardedIds: Record<string, number>) => {
+    for (const compact of [false, true]) {
+        const now = Date.now();
+        const { cached } = readSharedChat(storage, key, now);
+        if (!cached || expiry < now || typeof cached.data !== "string") {
+            return;
+        }
+        if (cached.generation) {
+            // Another tab upgraded the entry. Use the normal revision-guarded reset.
+            return { generation: cached.generation, revision: (cached.revision ?? 0) + 1, expiry };
+        }
+        // Revision zero contributes discards but cannot outrank a checkpoint
+        // published between this read and the base write, unlike an unversioned entry.
+        const fallback = { revision: 0, discardedIds: mergeDiscards(now, cached, { discardedIds, expiry }) };
+        const ids = cached.ids ?? chatKeys(JSON.parse(cached.data));
+        if (ids.length && !ids.some(id => fallback.discardedIds[id])) {
+            storage.setItem(key, JSON.stringify({ ...cached, ...fallback }));
+            return;
+        }
+        try {
+            storage.setItem(key, JSON.stringify({ data: compact ? undefined : data, expiry, ...fallback }));
+            return;
+        } catch (error) {
+            if (compact || !quotaExceeded(error)) {
+                throw error;
+            }
+        }
+    }
 };
 
 interface DefaultClientDataStore extends IContextDataStore {
@@ -279,7 +312,15 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         generation = newGuid();
                         const marker = generationKey(key, generation);
                         // Expiry cleanup can see this marker before either copy of the new chat.
-                        storage.setItem(marker, String(snapshot.expiry));
+                        try {
+                            storage.setItem(marker, String(snapshot.expiry));
+                        } catch (error) {
+                            if (!quotaExceeded(error) || !current || current.generation || chat.ids.length || !newDiscards.length) {
+                                throw error;
+                            }
+                            const retry = resetLegacyChat(storage, key, data, expiry, discardedIds);
+                            return retry ? dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } }) : true;
+                        }
                         // Removal cannot retire a generation that did not exist yet. Recheck
                         // the original entry after registration, before publishing either copy.
                         let latest: ChatSnapshot | undefined;

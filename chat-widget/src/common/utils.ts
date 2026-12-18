@@ -387,8 +387,10 @@ export const getWidgetEndChatEventName = (orgId: string, widgetId: string, widge
     return `${BroadcastEvent.ChatEnded}_${orgId}_${widgetId}`;
 };
 
+export class ChatCacheBusyError extends Error {}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const getStateFromCache = (widgetCacheId: string, store = DataStoreManager.clientDataStore): any => {
+export const getStateFromCache = (widgetCacheId: string, store = DataStoreManager.clientDataStore, deferIfBusy = false): any => {
     // Getting updated state from cache
     try {
         if (store) {
@@ -400,6 +402,9 @@ export const getStateFromCache = (widgetCacheId: string, store = DataStoreManage
         }
     }
     catch (error) {
+        if (deferIfBusy && error instanceof ChatCacheBusyError) {
+            throw error;
+        }
         console.log(error);
         return null;
     }
