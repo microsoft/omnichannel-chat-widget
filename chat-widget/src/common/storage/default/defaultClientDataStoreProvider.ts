@@ -132,7 +132,9 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
 };
 
 interface DefaultClientDataStore extends IContextDataStore {
-    setData: (key: string, data: unknown, chat?: { ids: string[]; discardedIds?: string[]; retry?: CheckpointRetry }) => boolean | CheckpointRetry;
+    setData: (key: string, data: unknown, chat?: {
+        ids: string[]; previousChatId?: string; discardedIds?: string[]; retry?: CheckpointRetry
+    }) => boolean | CheckpointRetry;
 }
 
 export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: StorageType = StorageType.localStorage): DefaultClientDataStore => {
@@ -179,8 +181,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                 }
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
-                const currentIds = current?.ids ?? (chat?.discardedIds?.length && typeof current?.data === "string"
+                const currentIds = current?.ids ?? ((chat?.discardedIds?.length || chat?.previousChatId) && typeof current?.data === "string"
                     ? chatKeys(JSON.parse(current.data)) : []);
+                if (storage && shared && chat.previousChatId && currentIds.length &&
+                    currentIds[0] !== chat.previousChatId && currentIds[0] !== chat.ids[0]) {
+                    return true;
+                }
                 const delayedReset = current && chat?.discardedIds?.length && !chat.ids.length && currentIds.length &&
                     !currentIds.some(id => chat.discardedIds?.includes(id));
                 const discardedIds = mergeDiscards(now, cached);

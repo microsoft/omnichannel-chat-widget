@@ -1570,6 +1570,30 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates.unreadMessageCount).toBe(newer ? 3 : 0);
     });
 
+    it.each(["lookup", "start"])("keeps a different chat after the old restore succeeds during %s", async phase => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `late-success-${phase}` });
+        let resume!: () => void;
+        const pending = new Promise<void>(resolve => { resume = resolve; });
+        const lookup = phase === "lookup" ? pending : Promise.resolve();
+        sdk.getConversationDetails.mockReturnValueOnce(lookup.then(() => ({ state: LiveWorkItemState.Active })));
+        sdk.startChat.mockReturnValueOnce(phase === "start" ? pending : Promise.resolve());
+        sdk.createChatAdapter.mockResolvedValueOnce({});
+        sdk.getCurrentLiveChatContext.mockResolvedValue(liveChatContext);
+        render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(phase === "lookup" ? sdk.getConversationDetails : sdk.startChat).toHaveBeenCalled());
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        registerBroadcastServiceForStorage(key, 30, StorageType.localStorage)({ eventName: key, payload: replacement });
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } }));
+        const during = read();
+        await act(async () => { resume(); });
+        expect(sdk.getChatToken).toHaveBeenCalled();
+        expect([during, read()].map(state => state.domainStates.liveChatContext)).toEqual([
+            replacement.domainStates.liveChatContext, replacement.domainStates.liveChatContext
+        ]);
+    });
+
     it("saves a failed restore even when the error pane uses Loading", async () => {
         const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext);
         sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });

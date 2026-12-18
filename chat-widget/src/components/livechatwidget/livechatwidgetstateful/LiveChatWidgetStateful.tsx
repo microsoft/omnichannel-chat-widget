@@ -809,6 +809,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             ...state,
             appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
         };
+        // The final Active effect can run after the restore record is gone.
+        const previous = saved ?? lastPublishedChat.current;
+        const previousChatId = previous && !props.contextDataStore && !props.useSessionStorage &&
+            payload.appStates.conversationState === ConversationState.Active && chatKeys(previous)[0];
         if (payload.domainStates.liveChatContext || (payload.appStates.conversationState === ConversationState.Active &&
             (payload.appStates.reconnectId || payload.domainStates.chatToken?.chatId))) {
             lastPublishedChat.current = payload;
@@ -823,6 +827,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         }
         const message = {
             eventName: widgetStateEventId,
+            ...(previousChatId && { previousChatId }),
             ...(invalidatedChatIds.current?.length && { discardedIds: invalidatedChatIds.current }),
             payload
         };
