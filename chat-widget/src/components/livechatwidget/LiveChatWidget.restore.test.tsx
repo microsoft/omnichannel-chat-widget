@@ -8,7 +8,7 @@ import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
 import { defaultInternalTelemetryData } from "../../common/telemetry/defaultConfigs/defaultTelemetryInternalData";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
 import { registerBroadcastServiceForStorage } from "../../common/storage/default/defaultCacheManager";
-import { getWidgetCacheIdfromProps } from "../../common/utils";
+import { getWidgetCacheIdfromProps, getWidgetEndChatEventName } from "../../common/utils";
 import { ConversationState } from "../../contexts/common/ConversationState";
 import { getLiveChatWidgetContextInitialState } from "../../contexts/common/LiveChatWidgetContextInitialState";
 import LiveChatWidget from "./LiveChatWidget";
@@ -297,6 +297,39 @@ describe("cached chat restore on reload", () => {
             appStates.conversationState === ConversationState.Active, domainStates.liveChatContext, domainStates.chatToken
         ]);
         expect(cleared).toEqual([[false, undefined, undefined], [false, undefined, undefined]]);
+        act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: saved }));
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+    });
+
+    it.each(["end", "error", "end during lookup", "error with reconnect"])("rejects a late active broadcast after %s cleanup of a restored chat", async phase => {
+        const widgetId = `closed-${phase}`;
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, {
+            widgetId, popoutReconnectId: phase === "error with reconnect" ? "previous" : undefined
+        });
+        let finishLookup: (() => void) | undefined;
+        if (phase === "end during lookup") {
+            sdk.getConversationDetails.mockReturnValueOnce(new Promise(resolve => { finishLookup = () => resolve({ state: LiveWorkItemState.Active }); }));
+        }
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.startChat.mockResolvedValueOnce(undefined);
+        sdk.createChatAdapter.mockResolvedValue({});
+        sdk.getChatToken.mockResolvedValue(liveChatContext.chatToken);
+        sdk.getCurrentLiveChatContext.mockResolvedValue(liveChatContext);
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        const active = read();
+        expect(active.appStates.conversationState).toBe(ConversationState.Active);
+        expect(active.domainStates.liveChatContext).toEqual(liveChatContext);
+        TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+        const eventName = phase.startsWith("end") ? getWidgetEndChatEventName("org", widgetId, "") : BroadcastEvent.RaiseErrorEvent;
+        await act(async () => { BroadcastService.postMessage({ eventName, payload: { runtimeId: "another-tab" } }); });
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        expect(read().appStates.reconnectId).toBeUndefined();
+        act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: active }));
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        if (finishLookup) {
+            await act(async () => { finishLookup?.(); });
+            expect(sdk.startChat).not.toHaveBeenCalled();
+        }
     });
 
     it.each(["reload", "reconnect", "replacement", "replacement context"])("cancels a pending %s on RaiseErrorEvent", async phase => {

@@ -153,6 +153,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const callInProgress = useRef<boolean>(false);
     const saveRestore = useRef<ReturnType<typeof registerBroadcastServiceForStorage>>();
     const pendingRestoreEvent = useRef<ICustomEvent>();
+    const lastPublishedChat = useRef<ILiveChatWidgetContext>();
     const invalidatedChatIds = useRef<string[]>();
     let optionalParams: StartChatOptionalParams;
     let activeCachedChatExist = false;
@@ -622,9 +623,9 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             const restore = cachedChatRestores.get(facadeChatSDK);
             if (restore) {
                 restore.cancelled = true;
-                dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
             }
+            dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONFIG, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_CUSTOM_CONTEXT, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: undefined });
@@ -801,16 +802,26 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 ? !saved.appStates.reconnectId || appStates.reconnectId
                 : !isUndefinedOrEmpty(domainStates.liveChatContext));
 
-        if (restore?.fromAnotherTab || domainStates.liveChatContext || appStates.conversationState === ConversationState.Active) {
+        const payload = loading && saved && restore?.fromAnotherTab && !restore.discarded ? saved : {
+            ...state,
+            appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
+        };
+        if (payload.domainStates.liveChatContext || (payload.appStates.conversationState === ConversationState.Active &&
+            (payload.appStates.reconnectId || payload.domainStates.chatToken?.chatId))) {
+            lastPublishedChat.current = payload;
             invalidatedChatIds.current = undefined;
+        } else if (lastPublishedChat.current) {
+            // Close and error cleanup clear the IDs before publication. A pending lookup
+            // can also clear context without proving that the chat ended.
+            if (!restore || restore.cancelled) {
+                invalidatedChatIds.current = chatKeys(lastPublishedChat.current);
+            }
+            lastPublishedChat.current = undefined;
         }
         const message = {
             eventName: widgetStateEventId,
             ...(invalidatedChatIds.current?.length && { discardedIds: invalidatedChatIds.current }),
-            payload: loading && saved && restore?.fromAnotherTab && !restore.discarded ? saved : {
-                ...state,
-                appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
-            }
+            payload
         };
         if (saveRestore.current && (restore || props.contextDataStore)) {
             return saveRestore.current(message, restore?.discarded ? saved : undefined, restore?.discardedReconnectId);

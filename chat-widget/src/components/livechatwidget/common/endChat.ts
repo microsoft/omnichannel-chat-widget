@@ -20,6 +20,7 @@ import { StyleOptions } from "botframework-webchat";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { TelemetryManager } from "../../../common/telemetry/TelemetryManager";
 import { WebChatStoreLoader } from "../../webchatcontainerstateful/webchatcontroller/WebChatStoreLoader";
+import { cachedChatRestores } from "./cachedChatRestore";
 import { defaultWebChatContainerStatefulProps } from "../../webchatcontainerstateful/common/defaultProps/defaultWebChatContainerStatefulProps";
 import { executeReducer } from "../../../contexts/createReducer";
 import { isPersistentEnabled } from "./reconnectChatHelper";
@@ -207,6 +208,10 @@ const endChat = async (props: ILiveChatWidgetProps, facadeChatSDK: any, state: I
     }
 
     if (!skipCloseChat) {
+        const restore = cachedChatRestores.get(facadeChatSDK);
+        if (restore) {
+            restore.cancelled = true;
+        }
         try {
             adapter?.end();
             setAdapter(undefined);
