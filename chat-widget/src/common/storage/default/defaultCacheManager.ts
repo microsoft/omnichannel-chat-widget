@@ -1,4 +1,5 @@
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
+import type { CheckpointRetry } from "./defaultClientDataStoreProvider";
 import type { ICustomEvent } from "@microsoft/omnichannel-chat-components/lib/types/interfaces/ICustomEvent";
 import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { StorageType } from "../../Constants";
@@ -12,7 +13,7 @@ export class defaultCacheManager {
 }
 
 let sessionWriterId: string | undefined;
-type RestoreEvent = ICustomEvent & { restoreWriterId?: string; discardedIds?: string[] };
+type RestoreEvent = ICustomEvent & { restoreWriterId?: string; discardedIds?: string[]; retryCheckpoint?: CheckpointRetry };
 
 export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInMins: number, storageType: StorageType) => {
     const save = (message: RestoreEvent) => {
@@ -20,7 +21,7 @@ export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInM
             // A cleanup can still carry the old chat token. It is not a replacement chat.
             const reset = message.discardedIds?.length && !message.payload?.domainStates?.liveChatContext;
             return defaultClientDataStoreProvider(ttlInMins, storageType).setData(widgetCacheId, JSON.stringify(message.payload), {
-                ids: reset ? [] : chatKeys(message.payload), discardedIds: message.discardedIds
+                ids: reset ? [] : chatKeys(message.payload), discardedIds: message.discardedIds, retry: message.retryCheckpoint
             });
         } catch (error) {
             console.error("Error in setting data to localstorage", error);
@@ -44,6 +45,10 @@ export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInM
         // A reconnect-only restore can publish a refreshed ID before sign-out clears it.
         const discardedIds = chatKeys(discarded, reconnectId);
         const event = discardedIds.length ? { ...message, discardedIds } : message;
-        return save(event) ? { ...event, restoreWriterId: writerId() } : event;
+        const result = save(event);
+        if (typeof result === "object") {
+            return { ...event, retryCheckpoint: result };
+        }
+        return result ? { ...event, restoreWriterId: writerId() } : event;
     };
 };

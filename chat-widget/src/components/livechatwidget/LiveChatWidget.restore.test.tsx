@@ -576,6 +576,43 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates.isMinimized).toBe(true);
     });
 
+    it.each(["reset", "replacement"])("recovers a failed %s checkpoint after an older tab overwrites the original key", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `quota-${phase}` });
+        const first = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const second = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const old = read();
+        const next = read();
+        next.domainStates.liveChatContext = phase === "reset" ? undefined : { requestId: "next" };
+        if (phase === "reset") {
+            next.appStates.conversationState = ConversationState.Loading;
+        }
+        first({ eventName: key, payload: old });
+        const write = Storage.prototype.setItem;
+        let delayed!: ReturnType<typeof second>;
+        let failed = false;
+        const spy = jest.spyOn(Storage.prototype, "setItem");
+        spy.mockImplementationOnce(function (this: Storage, name, value) {
+            spy.mockImplementationOnce(write).mockImplementationOnce(() => {
+                failed = true;
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            });
+            delayed = second({ eventName: key, payload: next }, old);
+            write.call(this, name, value);
+        });
+        first({ eventName: key, payload: old });
+        expect(failed).toBe(true);
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(read().domainStates.liveChatContext).toEqual(next.domainStates.liveChatContext);
+        BroadcastService.getAnyMessage().next({ eventName: key, payload: old });
+        expect(read().domainStates.liveChatContext).toEqual(next.domainStates.liveChatContext);
+        const newer = read();
+        newer.domainStates.liveChatContext = { requestId: "later" };
+        newer.appStates.conversationState = ConversationState.Active;
+        second({ eventName: key, payload: newer }, next);
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(read().domainStates.liveChatContext).toEqual(newer.domainStates.liveChatContext);
+    });
+
     it("retries a failed restore write when the broadcast reaches storage", () => {
         const key = "quota-restore";
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
@@ -585,6 +622,24 @@ describe("cached chat restore on reload", () => {
         expect(localStorage.getItem(key)).toBeNull();
         BroadcastService.getAnyMessage().next(event);
         expect(defaultClientDataStoreProvider(30).getData(key)).toBe(JSON.stringify(payload));
+    });
+
+    it("does not restore a failed checkpoint after the cache is cleared and a new chat starts", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "cleared-retry" });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const old = read();
+        const next = read();
+        next.domainStates.liveChatContext = { requestId: "next" };
+        save({ eventName: key, payload: old });
+        const write = Storage.prototype.setItem;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(write).mockImplementationOnce(() => {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        });
+        const delayed = save({ eventName: key, payload: old });
+        defaultClientDataStoreProvider(30).removeData(key);
+        save({ eventName: key, payload: next });
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(read().domainStates.liveChatContext).toEqual(next.domainStates.liveChatContext);
     });
 
     it.each(["token", "reconnect"])("rejects a delayed %s-only snapshot after discarding a full context", identity => {
@@ -802,6 +857,35 @@ describe("cached chat restore on reload", () => {
         replacement.appStates.isMinimized = true;
         localStorage.setItem(key, JSON.stringify({ expiry: legacy.expiry, data: JSON.stringify(replacement) }));
         expect(read().appStates.isMinimized).toBe(true);
+    });
+
+    it.each(["checkpoint", "base"])("reads the replacement on the first reload when a checkpoint retires during the %s read", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `retire-${phase}` });
+        const first = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const second = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const old = read();
+        const next = read();
+        next.domainStates.liveChatContext = { requestId: "next" };
+        first({ eventName: key, payload: old });
+        const get = Storage.prototype.getItem;
+        const write = Storage.prototype.setItem;
+        let interrupted = false;
+        let restored: ReturnType<typeof read> | undefined;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(function (this: Storage, name, value) {
+            jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, slot) {
+                if (!interrupted && (phase === "base" ? slot === key : slot.startsWith(`${key}:checkpoint:`))) {
+                    interrupted = true;
+                    second({ eventName: key, payload: next }, old);
+                    write.call(this, name, value);
+                }
+                return get.call(this, slot);
+            });
+            restored = read();
+        });
+        first({ eventName: key, payload: old });
+        expect(interrupted).toBe(true);
+        expect(read().domainStates.liveChatContext).toEqual(next.domainStates.liveChatContext);
+        expect(restored?.domainStates.liveChatContext).toEqual(next.domainStates.liveChatContext);
     });
 
     it("reads the replacement if its cache slot changes during reload", () => {

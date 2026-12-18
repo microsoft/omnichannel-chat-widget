@@ -30,9 +30,15 @@ export const isCookieAllowed = () => {
 interface ChatSnapshot {
     data?: unknown;
     ids?: string[];
+    generation?: string;
     revision?: number;
     discardedIds?: Record<string, number>;
     expiry: number;
+}
+
+export interface CheckpointRetry {
+    id: string;
+    snapshot: Omit<ChatSnapshot, "data">;
 }
 
 // A host post is not a confirmed write. Keep only the ordering metadata for its broadcast retry.
@@ -61,12 +67,24 @@ const checkpointKeys = (storage: Storage, key: string) => {
     return Object.keys(storage).filter(name => name.startsWith(prefix));
 };
 
-// A shared checkpoint can itself be overwritten between a read and a repair write.
-// Each write publishes an immutable snapshot. Only its observed predecessors can be retired.
+// Checkpoints are immutable. A different set after the base read means a writer
+// published or retired a checkpoint during this read. Never use a torn snapshot.
+const readCheckpoints = (storage: Storage, key: string) => {
+    let keys = checkpointKeys(storage, key);
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const snapshots = keys.map(name => readSnapshot(storage, name));
+        const base = readSnapshot(storage, key);
+        const current = checkpointKeys(storage, key);
+        if (current.length === keys.length && current.every(name => keys.includes(name)) && snapshots.every(Boolean)) {
+            return { keys, snapshots, base };
+        }
+        keys = current;
+    }
+    throw new Error("Chat cache checkpoints changed during each read attempt.");
+};
+
 const readSharedChat = (storage: Storage, key: string, now: number) => {
-    const keys = checkpointKeys(storage, key);
-    const snapshots = keys.map(name => readSnapshot(storage, name));
-    const base = readSnapshot(storage, key);
+    const { keys, snapshots, base } = readCheckpoints(storage, key);
     if (!keys.length) {
         return { keys, cached: base };
     }
@@ -85,14 +103,14 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
         // Legacy bundles still write the original { data, expiry } envelope.
         const ids = chatKeys(JSON.parse(base.data));
         if (!ids.some(id => discardedIds[id])) {
-            latest = { ...base, ids, revision: latest?.revision };
+            latest = { ...base, ids, revision: latest?.revision, generation: latest?.generation };
         }
     }
     return { keys, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
 };
 
 interface DefaultClientDataStore extends IContextDataStore {
-    setData: (key: string, data: unknown, chat?: { ids: string[]; discardedIds?: string[] }) => boolean;
+    setData: (key: string, data: unknown, chat?: { ids: string[]; discardedIds?: string[]; retry?: CheckpointRetry }) => boolean | CheckpointRetry;
 }
 
 export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: StorageType = StorageType.localStorage): DefaultClientDataStore => {
@@ -101,6 +119,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
     const dataStoreProvider: DefaultClientDataStore = {
         setData: (key, data, chat) => {
             let committed = false;
+            let pending: CheckpointRetry | undefined;
             try {
                 const storage = isCookieAllowed() ? (storageType === StorageType.localStorage ? localStorage : sessionStorage) : undefined;
                 const hostKey = `${storageType}:${key}`;
@@ -111,6 +130,18 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
                 };
                 const current = cached && cached.expiry >= now ? cached : undefined;
+                if (chat?.retry) {
+                    // Repair only the missing immutable checkpoint. Replaying setData as a new
+                    // revision would overwrite later updates and extend the original expiry.
+                    const { id, snapshot } = chat.retry;
+                    const name = `${key}:checkpoint:${id}`;
+                    if (storage && shared && cached && snapshot.generation === cached.generation &&
+                        snapshot.expiry >= now && !keys.includes(name) &&
+                        !snapshot.ids?.some(chatId => (cached.discardedIds?.[chatId] ?? 0) >= now)) {
+                        storage.setItem(name, JSON.stringify({ ...snapshot, data }));
+                    }
+                    return true;
+                }
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
                 const currentIds = current?.ids ?? (chat?.discardedIds?.length && typeof current?.data === "string"
                     ? chatKeys(JSON.parse(current.data)) : []);
@@ -141,18 +172,22 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         hostSnapshots.set(hostKey, snapshot);
                     }
                 } else if (key) {
-                    const value: ChatSnapshot = {
-                        data: delayedReset ? current.data : data,
+                    const metadata = {
                         ...snapshot,
+                        // A new cache after removeData starts at revision one again.
+                        generation: shared && !cached ? newGuid() : cached?.generation,
                         // A delayed cleanup adds markers, not a new version of the current chat.
                         revision: shared ? (cached?.revision ?? 0) + (delayedReset ? 0 : 1) : undefined
                     };
-                    const strItem = JSON.stringify(value);
+                    const strItem = JSON.stringify({ data: delayedReset ? current.data : data, ...metadata });
                     storage.setItem(key, strItem);
-                    // Retrying a committed event after a checkpoint failure can undo a later update.
                     committed = true;
                     if (shared) {
-                        storage.setItem(`${key}:checkpoint:${newGuid()}`, strItem);
+                        const id = newGuid();
+                        // A delayed cleanup carries no replacement payload, only its discard markers.
+                        pending = { id, snapshot: delayedReset ? { generation: metadata.generation, expiry: now + ttlInMs, discardedIds } : metadata };
+                        storage.setItem(`${key}:checkpoint:${id}`, strItem);
+                        pending = undefined;
                         keys.forEach(name => storage.removeItem(name));
                     }
                 }
@@ -160,10 +195,10 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
                     Event: TelemetryEvent.ClientDataStoreProviderFailed,
                     ExceptionDetails: error,
-                    Description: committed ? "Unable to update the chat cache checkpoints." : "Unable to store data in the client cache."
+                    Description: committed || chat?.retry ? "Unable to update the chat cache checkpoints." : "Unable to store data in the client cache."
                 });
             }
-            return committed;
+            return pending ?? committed;
         },
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         getData: (key: any) => {
