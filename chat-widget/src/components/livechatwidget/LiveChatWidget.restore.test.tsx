@@ -1594,14 +1594,68 @@ describe("cached chat restore on reload", () => {
         ]);
     });
 
-    it("saves a failed restore even when the error pane uses Loading", async () => {
-        const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext);
-        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
-        sdk.startChat.mockRejectedValueOnce(new Error("Start failed"));
-        await act(async () => {
-            render(<LiveChatWidget {...props} controlProps={{ ...props.controlProps, hideErrorUIPane: true }} />);
+    it.each(["base", "base with cleanup", "checkpoint"])("keeps a new chat saved during the %s write of a restore update", async phase => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `paused-${phase}` });
+        sdk.getConversationDetails.mockReturnValue(new Promise(() => undefined));
+        render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.getConversationDetails).toHaveBeenCalled());
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const write = Storage.prototype.setItem;
+        let interrupted = false;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (!interrupted && (phase === "checkpoint" ? name.startsWith(`${key}:checkpoint:`) : name === key)) {
+                interrupted = true;
+                other({ eventName: key, payload: replacement });
+                if (phase === "base with cleanup") {
+                    const prior = read();
+                    prior.domainStates.liveChatContext = { requestId: "prior" };
+                    other({ eventName: key, payload: { domainStates: {}, appStates: {} } }, prior);
+                }
+            }
+            write.call(this, name, value);
         });
-        expect(read().appStates).toMatchObject({ conversationState: ConversationState.Loading, startChatFailed: true });
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } }));
+        expect(interrupted).toBe(true);
+        expect(read().domainStates.liveChatContext).toEqual(replacement.domainStates.liveChatContext);
+        const closed = read();
+        closed.domainStates.liveChatContext = undefined;
+        closed.appStates.conversationState = ConversationState.Closed;
+        other({ eventName: key, payload: closed }, replacement);
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+    });
+
+    it.each([
+        { phase: "start", hideErrorUIPane: false, newer: true },
+        { phase: "adapter", hideErrorUIPane: true, newer: true },
+        { phase: "adapter", hideErrorUIPane: false, newer: true },
+        { phase: "start", hideErrorUIPane: true, newer: true },
+        { phase: "start", hideErrorUIPane: true, newer: false },
+        { phase: "adapter", hideErrorUIPane: false, newer: false }
+    ])("publishes a failure locally without replacing a newer chat (%j)", async ({ phase, hideErrorUIPane, newer }) => {
+        const { sdk, props, key, read, post } = setup(false, ConversationState.Active, liveChatContext, {
+            widgetId: `failure-${phase}-${hideErrorUIPane}-${newer}`
+        });
+        let fail!: () => void;
+        const pending = new Promise<void>((_, reject) => { fail = () => reject(new Error("Restore failed")); });
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.startChat.mockReturnValueOnce(phase === "start" ? pending : Promise.resolve());
+        sdk.createChatAdapter.mockReturnValueOnce(pending);
+        render(<LiveChatWidget {...props} controlProps={{ ...props.controlProps, hideErrorUIPane }} />, { legacyRoot: phase === "adapter" });
+        await waitFor(() => expect(phase === "start" ? sdk.startChat : sdk.createChatAdapter).toHaveBeenCalled());
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        if (newer) {
+            registerBroadcastServiceForStorage(key, 30, StorageType.localStorage)({ eventName: key, payload: replacement });
+        }
+        await act(async () => { fail(); });
+        const failure = { conversationState: hideErrorUIPane ? ConversationState.Loading : ConversationState.Error, startChatFailed: true };
+        expect(post).toHaveBeenCalledWith(expect.objectContaining({ eventName: key, payload: expect.objectContaining({
+            appStates: expect.objectContaining(failure)
+        }) }));
+        expect(read().domainStates.liveChatContext).toEqual(newer ? replacement.domainStates.liveChatContext : liveChatContext);
+        expect(read().appStates).toMatchObject(newer ? { conversationState: ConversationState.Active, startChatFailed: false } : failure);
     });
 
     it.each([undefined, liveChatContext])("does not promote an unrelated Loading snapshot to a restore (%#)", async context => {

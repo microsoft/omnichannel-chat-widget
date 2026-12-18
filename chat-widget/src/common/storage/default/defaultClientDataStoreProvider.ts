@@ -32,6 +32,7 @@ interface ChatSnapshot {
     ids?: string[];
     generation?: string;
     revision?: number;
+    replacesChat?: boolean;
     discardedIds?: Record<string, number>;
     expiry: number;
 }
@@ -116,8 +117,11 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
         if (snapshot?.revision === undefined || snapshot.ids?.some(id => discardedIds[id])) {
             continue;
         }
+        // Two tabs can read A at the same revision. Prefer B over an update to A,
+        // even if A overwrote the base after B published its checkpoint.
         if (!latest || snapshot.revision > (latest.revision ?? 0) ||
-            (snapshot.revision === latest.revision && !latest.ids?.length && snapshot.ids?.length)) {
+            (snapshot.revision === latest.revision && snapshot.ids?.length &&
+                (!latest.ids?.length || (snapshot.replacesChat && !latest.replacesChat)))) {
             latest = snapshot;
         }
     }
@@ -252,10 +256,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             return true;
                         }
                     }
+                    const replacesChat = shared && currentIds[0] && chat.ids[0] && currentIds[0] !== chat.ids[0];
                     const metadata = {
                         ...snapshot,
                         generation,
-                        // A delayed cleanup adds markers, not a new version of the current chat.
+                        // A delayed cleanup adds markers without changing the payload's ordering.
+                        replacesChat: delayedReset ? current.replacesChat : replacesChat || undefined,
                         revision: shared ? revision + (delayedReset ? 0 : 1) : undefined
                     };
                     const item = { data: delayedReset ? current.data : data, ...metadata };

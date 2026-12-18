@@ -809,10 +809,11 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             ...state,
             appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
         };
-        // The final Active effect can run after the restore record is gone.
+        // Success and failure effects can run after the restore record is gone.
         const previous = saved ?? lastPublishedChat.current;
         const previousChatId = previous && !props.contextDataStore && !props.useSessionStorage &&
-            payload.appStates.conversationState === ConversationState.Active && chatKeys(previous)[0];
+            (payload.appStates.conversationState === ConversationState.Active ||
+                (payload.appStates.startChatFailed && payload.domainStates.liveChatContext)) && chatKeys(previous)[0];
         if (payload.domainStates.liveChatContext || (payload.appStates.conversationState === ConversationState.Active &&
             (payload.appStates.reconnectId || payload.domainStates.chatToken?.chatId))) {
             lastPublishedChat.current = payload;
