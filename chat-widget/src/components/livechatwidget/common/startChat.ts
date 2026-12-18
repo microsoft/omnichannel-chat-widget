@@ -538,11 +538,13 @@ const checkIfConversationStillValid = async (facadeChatSDK: FacadeChatSDK, dispa
 
         const ended = conversationDetails?.state === LiveWorkItemState.Closed || conversationDetails?.state === LiveWorkItemState.WrapUp;
         if (Object.keys(conversationDetails).length === 0 || isNullOrUndefined(conversationDetails.state) || ended) {
-            if (ended) {
-                onInvalid();
-            }
             // Commit cleanup while the restore writer still owns the cache.
             flushSync(() => {
+                if (ended) {
+                    onInvalid();
+                    dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
+                    dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: undefined });
+                }
                 dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
                 dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
             });

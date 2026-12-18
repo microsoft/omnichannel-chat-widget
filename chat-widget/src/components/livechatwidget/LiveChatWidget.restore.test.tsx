@@ -1219,12 +1219,22 @@ describe("cached chat restore on reload", () => {
     });
 
     it.each([LiveWorkItemState.Closed, LiveWorkItemState.WrapUp])("clears a %s chat instead of retrying it", async state => {
-        const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext);
-        sdk.getConversationDetails.mockResolvedValue({ state });
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext);
+        const saved = read();
+        saved.appStates.reconnectId = "previous";
+        saved.domainStates.chatToken = liveChatContext.chatToken;
+        defaultClientDataStoreProvider(30).setData(key, JSON.stringify(saved));
+        sdk.getConversationDetails.mockResolvedValueOnce({ state }).mockResolvedValue({ state: LiveWorkItemState.Active });
+        const first = render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(read().appStates.conversationState).toBe(ConversationState.Closed));
+        first.unmount();
+        const cleared = read();
         await act(async () => { render(<LiveChatWidget {...props} />); });
-        expect(read().appStates.conversationState).toBe(ConversationState.Closed);
-        expect(read().domainStates.liveChatContext).toBeUndefined();
-        expect(read().appStates.unreadMessageCount).toBe(0);
+        expect(sdk.getConversationDetails).toHaveBeenCalledTimes(1);
         expect(sdk.startChat).not.toHaveBeenCalled();
+        expect(cleared.domainStates.liveChatContext).toBeUndefined();
+        expect(cleared.domainStates.chatToken).toBeUndefined();
+        expect(cleared.appStates.reconnectId).toBeUndefined();
+        expect(cleared.appStates.unreadMessageCount).toBe(0);
     });
 });
