@@ -338,9 +338,10 @@ describe("cached chat restore on reload", () => {
         }
     });
 
-    it("rejects a reconnect-only replay after unbatched legacy error cleanup", async () => {
+    it.each(["error", "cross-tab close", "cross-tab close with replacement"])("rejects a reconnect-only replay after unbatched legacy %s", async phase => {
+        const widgetId = `legacy-${phase}`;
         const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, {
-            widgetId: "legacy-error-reconnect", popoutReconnectId: "previous"
+            widgetId, popoutReconnectId: "previous"
         });
         sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
         sdk.startChat.mockResolvedValueOnce(undefined);
@@ -352,14 +353,26 @@ describe("cached chat restore on reload", () => {
         expect(replay.appStates.reconnectId).toBe("previous");
         replay.domainStates.liveChatContext = undefined;
         replay.domainStates.chatToken = undefined;
+        const replacement = phase === "cross-tab close with replacement" ? { requestId: "newer" } : undefined;
+        if (replacement) {
+            const newer = read();
+            newer.domainStates.liveChatContext = replacement;
+            newer.domainStates.chatToken = undefined;
+            newer.appStates.reconnectId = undefined;
+            act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: newer }));
+            expect(read().domainStates.liveChatContext).toEqual(replacement);
+        }
+        TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+        const eventName = phase === "error" ? BroadcastEvent.RaiseErrorEvent : getWidgetEndChatEventName("org", widgetId, "");
         // Deliver outside act's synchronous batch, as for a browser broadcast.
         await act(async () => {
             await Promise.resolve();
-            BroadcastService.postMessage({ eventName: BroadcastEvent.RaiseErrorEvent });
+            BroadcastService.postMessage({ eventName, payload: { runtimeId: "another-tab" } });
         });
-        expect(read().domainStates.liveChatContext).toBeUndefined();
+        expect(read().domainStates.liveChatContext).toEqual(replacement);
         expect(read().appStates.reconnectId).toBeUndefined();
         act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: replay }));
+        expect(read().domainStates.liveChatContext).toEqual(replacement);
         expect(read().appStates.reconnectId).toBeUndefined();
     });
 

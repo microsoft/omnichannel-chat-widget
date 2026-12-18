@@ -610,9 +610,12 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                     Event: TelemetryEvent.PrepareEndChat,
                     Description: "Received EndChat BroadcastEvent from other tabs. Closing this chat."
                 });
-                endChat(props, facadeChatSDK, state, dispatch, setAdapter, setWebChatStyles, adapter, true, false, false);
-                endChatStateCleanUp(dispatch);
-                chatSDKStateCleanUp(facadeChatSDK.getChatSDK());
+                // This path skips the SDK await. Publish the close with all previous chat IDs intact.
+                unstable_batchedUpdates(() => {
+                    endChat(props, facadeChatSDK, state, dispatch, setAdapter, setWebChatStyles, adapter, true, false, false);
+                    endChatStateCleanUp(dispatch);
+                    chatSDKStateCleanUp(facadeChatSDK.getChatSDK());
+                });
                 return;
             }
         });
