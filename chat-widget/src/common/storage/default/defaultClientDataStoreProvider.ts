@@ -38,7 +38,7 @@ interface ChatSnapshot {
 
 export interface CheckpointRetry {
     id: string;
-    snapshot: Omit<ChatSnapshot, "data">;
+    snapshot: ChatSnapshot;
 }
 
 // A host post is not a confirmed write. Keep only the ordering metadata for its broadcast retry.
@@ -135,10 +135,13 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     // revision would overwrite later updates and extend the original expiry.
                     const { id, snapshot } = chat.retry;
                     const name = `${key}:checkpoint:${id}`;
-                    if (storage && shared && cached && snapshot.generation === cached.generation &&
-                        snapshot.expiry >= now && !keys.includes(name) &&
-                        !snapshot.ids?.some(chatId => (cached.discardedIds?.[chatId] ?? 0) >= now)) {
-                        storage.setItem(name, JSON.stringify({ ...snapshot, data }));
+                    if (storage && shared && cached && snapshot.generation === cached.generation && !keys.includes(name)) {
+                        if (snapshot.expiry >= now && !snapshot.ids?.some(chatId => (cached.discardedIds?.[chatId] ?? 0) >= now)) {
+                            storage.setItem(name, JSON.stringify({ data, ...snapshot }));
+                        } else if (Object.keys(mergeDiscards(now, snapshot)).length) {
+                            // The cleanup can outlive the chat it preserved.
+                            storage.setItem(name, JSON.stringify({ expiry: 0, discardedIds: snapshot.discardedIds }));
+                        }
                     }
                     return true;
                 }
@@ -179,13 +182,14 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         // A delayed cleanup adds markers, not a new version of the current chat.
                         revision: shared ? (cached?.revision ?? 0) + (delayedReset ? 0 : 1) : undefined
                     };
-                    const strItem = JSON.stringify({ data: delayedReset ? current.data : data, ...metadata });
+                    const item = { data: delayedReset ? current.data : data, ...metadata };
+                    const strItem = JSON.stringify(item);
                     storage.setItem(key, strItem);
                     committed = true;
                     if (shared) {
                         const id = newGuid();
-                        // A delayed cleanup carries no replacement payload, only its discard markers.
-                        pending = { id, snapshot: delayedReset ? { generation: metadata.generation, expiry: now + ttlInMs, discardedIds } : metadata };
+                        // Only a delayed cleanup saves a different payload from the broadcast.
+                        pending = { id, snapshot: delayedReset ? item : metadata };
                         storage.setItem(`${key}:checkpoint:${id}`, strItem);
                         pending = undefined;
                         keys.forEach(name => storage.removeItem(name));

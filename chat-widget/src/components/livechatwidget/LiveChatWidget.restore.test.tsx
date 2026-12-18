@@ -646,6 +646,49 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.liveChatContext).toEqual(newer.domainStates.liveChatContext);
     });
 
+    it.each(["immediate", "after replacement", "after expiry"])("repairs a failed cleanup checkpoint for A with B cached (%s)", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `cleanup-quota-${phase}` });
+        const stale = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const a = read();
+        const b = read();
+        b.domainStates.liveChatContext = { requestId: "B" };
+        const c = read();
+        c.domainStates.liveChatContext = { requestId: "C" };
+        const now = Date.now();
+        const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+        other({ eventName: key, payload: b });
+        clock.mockReturnValue(now + 60000);
+
+        // Pause A after it read B, then let cleanup save B only at the original key.
+        const write = Storage.prototype.setItem;
+        const spy = jest.spyOn(Storage.prototype, "setItem");
+        let retry!: ReturnType<typeof other>;
+        spy.mockImplementationOnce(function (this: Storage, name, value) {
+            spy.mockImplementationOnce(write).mockImplementationOnce(() => {
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            });
+            retry = other({ eventName: key, payload: { domainStates: {}, appStates: {} } }, a);
+            write.call(this, name, value);
+        });
+        stale({ eventName: key, payload: a });
+        expect(read().domainStates.liveChatContext).toEqual(a.domainStates.liveChatContext);
+        if (phase === "after replacement") {
+            other({ eventName: key, payload: c }, b);
+        } else if (phase === "after expiry") {
+            clock.mockReturnValue(now + 30 * 60000 + 1);
+        }
+        BroadcastService.getAnyMessage().next(retry);
+        const expected = phase === "after replacement" ? c : phase === "immediate" ? b : undefined;
+        expect(read().domainStates.liveChatContext).toEqual(expected?.domainStates.liveChatContext);
+        stale({ eventName: key, payload: a });
+        expect(read().domainStates.liveChatContext).toEqual(expected?.domainStates.liveChatContext);
+        if (phase === "immediate") {
+            clock.mockReturnValue(now + 30 * 60000 + 1);
+            expect(read().domainStates.liveChatContext).toBeUndefined();
+        }
+    });
+
     it("retries a failed restore write when the broadcast reaches storage", () => {
         const key = "quota-restore";
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
