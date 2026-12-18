@@ -1,7 +1,7 @@
 import { HtmlAttributeNames, Regex } from "../../common/Constants";
 import { ConversationStage, LogLevel, TelemetryEvent } from "../../common/telemetry/TelemetryConstants";
 import React, { Dispatch, FocusEvent, useEffect, useRef, useState } from "react";
-import { ChatCacheBusyError, createTimer, extractPreChatSurveyResponseValues, findAllFocusableElement, getStateFromCache, getWidgetCacheId, isUndefinedOrEmpty, parseAdaptiveCardPayload } from "../../common/utils";
+import { createTimer, extractPreChatSurveyResponseValues, findAllFocusableElement, getWidgetCacheId, isUndefinedOrEmpty, parseAdaptiveCardPayload } from "../../common/utils";
 
 import { ConversationState } from "../../contexts/common/ConversationState";
 import { ILiveChatWidgetAction } from "../../contexts/common/ILiveChatWidgetAction";
@@ -18,6 +18,7 @@ import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/St
 import { TelemetryHelper } from "../../common/telemetry/TelemetryHelper";
 import { defaultGeneralPreChatSurveyPaneStyleProps } from "./common/defaultStyles/defaultGeneralPreChatSurveyPaneStyleProps";
 import { defaultPreChatSurveyLocalizedTexts } from "./common/defaultProps/defaultPreChatSurveyLocalizedTexts";
+import { readStartCache } from "../livechatwidget/common/cachedChatRestore";
 import useChatContextStore from "../../hooks/useChatContextStore";
 
 declare global {
@@ -127,9 +128,13 @@ export const PreChatSurveyPaneStateful = (props: IPreChatSurveyPaneStatefulParam
                 }
             });
             try {
-                const widgetInstanceId = getWidgetCacheId(state.domainStates?.telemetryInternalData?.orgId ?? "",
-                    state.domainStates.telemetryInternalData?.widgetId ?? "", state.domainStates.widgetInstanceId ?? "");
-                const persistedState = getStateFromCache(widgetInstanceId, undefined, true);
+                const selection = props.selectStartCache ? props.selectStartCache() : readStartCache(getWidgetCacheId(
+                    state.domainStates?.telemetryInternalData?.orgId ?? "", state.domainStates.telemetryInternalData?.widgetId ?? "",
+                    state.domainStates.widgetInstanceId ?? ""));
+                if (!selection) {
+                    return;
+                }
+                const persistedState = selection.state;
                 let optionalParams: StartChatOptionalParams = {};
 
                 //Connect to Active chats and chat is not popout
@@ -139,7 +144,7 @@ export const PreChatSurveyPaneStateful = (props: IPreChatSurveyPaneStatefulParam
                     state?.appStates?.hideStartChatButton === false) {
                     optionalParams = { liveChatContext: persistedState?.domainStates?.liveChatContext };
 
-                    await initStartChat(optionalParams, persistedState);
+                    await initStartChat(optionalParams, persistedState, selection);
                 } else {
                     dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
                     const prechatResponseValues = extractPreChatSurveyResponseValues(state.domainStates.preChatSurveyResponse, values);
@@ -150,16 +155,9 @@ export const PreChatSurveyPaneStateful = (props: IPreChatSurveyPaneStatefulParam
 
                     setPreChatResponseEmail(values);
 
-                    await initStartChat(optionalParams);
+                    await initStartChat(optionalParams, undefined, selection);
                 }
             } catch (ex) {
-                if (ex instanceof ChatCacheBusyError) {
-                    TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
-                        Event: TelemetryEvent.ClientDataStoreProviderFailed,
-                        Description: "Pre-chat submission deferred because the chat cache changed during the read."
-                    });
-                    return;
-                }
                 TelemetryHelper.logActionEvent(LogLevel.ERROR, {
                     Event: TelemetryEvent.PreChatSurveyStartChatMethodFailed,
                     Description: "PreChat survey start chat failed.",

@@ -6,7 +6,8 @@ import { IStackStyles, Stack } from "@fluentui/react";
 import React, { Dispatch, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { chatSDKStateCleanUp, endChat, endChatStateCleanUp, prepareEndChat } from "../common/endChat";
-import { checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
+import { checkIfConversationStillValid, initStartChat, prepareStartChat, selectStartCache, setPreChatAndInitiateChat } from "../common/startChat";
+import type { StartCache } from "../common/cachedChatRestore";
 import { cachedChatRestores } from "../common/cachedChatRestore";
 import {
     createTimer,
@@ -987,8 +988,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const endChatRelay = (adapter: any, skipEndChatSDK: any, skipCloseChat: any, postMessageToOtherTab?: boolean) => endChat(props, facadeChatSDK, state, dispatch, setAdapter, setWebChatStyles, adapter, skipEndChatSDK, skipCloseChat, postMessageToOtherTab);
     const prepareStartChatRelay = () => prepareStartChat(props, facadeChatSDK, state, dispatch, setAdapter);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const initStartChatRelay = async (optionalParams?: any, persistedState?: any): Promise<void> => {
-        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState);
+    const initStartChatRelay = async (optionalParams?: any, persistedState?: any, selection?: StartCache): Promise<void> => {
+        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState, selection);
     };
     const confirmationPaneProps = initConfirmationPropsComposer(props);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1199,7 +1200,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
                         {!livechatProps.controlProps?.hideReconnectChatPane && shouldShowReconnectChatPane(state) && (decodeComponentString(livechatProps.componentOverrides?.reconnectChatPane) || <ReconnectChatPaneStateful reconnectChatProps={livechatProps.reconnectChatPaneProps} initStartChat={initStartChatRelay} />)}
 
-                        {!livechatProps.controlProps?.hidePreChatSurveyPane && shouldShowPreChatSurveyPane(state) && (decodeComponentString(livechatProps.componentOverrides?.preChatSurveyPane) || <PreChatSurveyPaneStateful surveyProps={livechatProps.preChatSurveyPaneProps} initStartChat={initStartChatRelay} />)}
+                        {!livechatProps.controlProps?.hidePreChatSurveyPane && shouldShowPreChatSurveyPane(state) && (decodeComponentString(livechatProps.componentOverrides?.preChatSurveyPane) || <PreChatSurveyPaneStateful surveyProps={livechatProps.preChatSurveyPaneProps} selectStartCache={() => selectStartCache(props)} initStartChat={initStartChatRelay} />)}
 
                         {!livechatProps.controlProps?.hideCallingContainer && shouldShowCallingContainer(state) && <CallingContainerStateful voiceVideoCallingSdk={voiceVideoCallingSDK} {...livechatProps.callingContainerProps} />}
 

@@ -1950,20 +1950,22 @@ describe("cached chat restore on reload", () => {
         return { spy, count: () => rotations };
     }
 
-    it.each(["button", "popout", "prechat"])("does not start a second chat while the %s cache is busy", async entry => {
+    it.each(["button", "popout", "prechat", "prechat-popout"])("does not start a second chat while the %s cache is busy", async entry => {
         const { sdk, props, key, post, read } = setup(false, ConversationState.Closed, undefined, { widgetId: `busy-${entry}` });
         const widget = render(<LiveChatWidget {...props} />);
-        if (entry === "prechat") {
+        const prechat = entry.startsWith("prechat");
+        const inPopout = entry.endsWith("popout");
+        if (prechat) {
             sdk.getPreChatSurvey.mockResolvedValueOnce(JSON.stringify({ type: "AdaptiveCard", body: [] }));
             fireEvent.click(widget.getByText("Start"));
             await widget.findByText("Submit");
         }
-        const target = entry === "popout" ? getWidgetCacheIdfromProps(props, true) : key;
+        const target = inPopout ? getWidgetCacheIdfromProps(props, true) : key;
         const latest = read();
         latest.appStates.conversationState = ConversationState.Active;
         latest.domainStates.liveChatContext = liveChatContext;
         const { spy, count } = rotateCheckpoints(target, latest, 100);
-        const start = () => fireEvent.click(widget.getByText(entry === "prechat" ? "Submit" : "Start"));
+        const start = () => fireEvent.click(widget.getByText(prechat ? "Submit" : "Start"));
         await act(async () => { start(); });
         expect(sdk.startChat).not.toHaveBeenCalled();
         expect(count()).toBe(3);
@@ -1971,8 +1973,38 @@ describe("cached chat restore on reload", () => {
         expect(post).not.toHaveBeenCalledWith(popout);
         spy.mockRestore();
         await act(async () => { start(); });
-        if (entry === "popout") {
+        if (inPopout) {
             expect(post).toHaveBeenCalledWith(popout);
+            expect(sdk.startChat).not.toHaveBeenCalled();
+        } else {
+            expect(sdk.startChat).toHaveBeenCalledTimes(1);
+            expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: latest.domainStates.liveChatContext }));
+        }
+    });
+
+    it.each(["busy", "stable", "popout"])("keeps the chat saved during survey lookup (%s)", async phase => {
+        const { sdk, props, key, read, post } = setup(false, ConversationState.Closed, undefined, { widgetId: `late-${phase}` });
+        const widget = render(<LiveChatWidget {...props} />);
+        let finishSurvey!: () => void;
+        sdk.getPreChatSurvey.mockReturnValueOnce(new Promise<void>(resolve => { finishSurvey = resolve; }));
+        fireEvent.click(widget.getByText("Start"));
+        await waitFor(() => expect(sdk.getPreChatSurvey).toHaveBeenCalled());
+        const latest = read();
+        latest.appStates.conversationState = ConversationState.Active;
+        latest.domainStates.liveChatContext = liveChatContext;
+        const target = phase === "popout" ? getWidgetCacheIdfromProps(props, true) : key;
+        const { spy, count } = rotateCheckpoints(target, latest, phase === "stable" ? 0 : 100);
+        post.mockClear();
+        await act(async () => { finishSurvey(); });
+        if (phase !== "stable") {
+            expect(sdk.startChat).not.toHaveBeenCalled();
+            expect(count()).toBe(3);
+            expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ eventName: key }));
+            spy.mockRestore();
+            await act(async () => { fireEvent.click(widget.getByText("Start")); });
+        }
+        if (phase === "popout") {
+            expect(post).toHaveBeenCalledWith(expect.objectContaining({ eventName: BroadcastEvent.InitiateStartChatInPopoutMode }));
             expect(sdk.startChat).not.toHaveBeenCalled();
         } else {
             expect(sdk.startChat).toHaveBeenCalledTimes(1);

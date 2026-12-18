@@ -1,7 +1,8 @@
 import { BroadcastEvent, ConversationStage, LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 import { Constants, LiveWorkItemState, WidgetLoadTelemetryMessage } from "../../../common/Constants";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
-import { ChatCacheBusyError, checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
+import { cachedChatRestores, readStartCache } from "./cachedChatRestore";
+import { checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
 import { handleChatReconnect, isPersistentEnabled, isReconnectEnabled } from "./reconnectChatHelper";
 import { forceEndChat, handleStartChatError, logStartChatComplete, logWidgetLoadComplete } from "./startChatErrorHandler";
 
@@ -16,7 +17,7 @@ import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
-import { cachedChatRestores } from "./cachedChatRestore";
+import type { StartCache } from "./cachedChatRestore";
 import { chatSDKStateCleanUp } from "./endChat";
 import { createAdapter } from "./createAdapter";
 import { createOnNewAdapterActivityHandler } from "../../../plugins/newMessageEventHandler";
@@ -132,18 +133,8 @@ const prepareStartChatInternal = async (props: ILiveChatWidgetProps, facadeChatS
         }
     }
 
-    try {
-        if (await canStartPopoutChat(props) || await canConnectToExistingChat(props, facadeChatSDK, state, dispatch, setAdapter)) {
-            return;
-        }
-    } catch (error) {
-        if (!(error instanceof ChatCacheBusyError)) {
-            throw error;
-        }
-        TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
-            Event: TelemetryEvent.ClientDataStoreProviderFailed,
-            Description: "Chat start deferred because the chat cache changed during the read."
-        });
+    const selection = selectStartCache(props);
+    if (!selection || await canConnectToExistingChat(props, facadeChatSDK, state, dispatch, setAdapter, selection)) {
         return;
     }
 
@@ -169,6 +160,13 @@ const setPreChatAndInitiateChat = async (facadeChatSDK: FacadeChatSDK, dispatch:
     const preChatSurveyResponse: string = props?.preChatSurveyPaneProps?.controlProps?.payload ?? await facadeChatSDK.getPreChatSurvey(parseToJson);
     let showPrechat = isProactiveChat ? preChatSurveyResponse && proactiveChatEnablePrechatState : (preChatSurveyResponse && !props?.controlProps?.hidePreChatSurveyPane);
     showPrechat = await shouldSetPreChatIfPersistentChat(facadeChatSDK, state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode, showPrechat as boolean);
+
+    // A different tab can start a chat while the survey request is pending.
+    // Select again before publishing Prechat or Loading, and reuse this read for custom context.
+    const selection = selectStartCache(props);
+    if (!selection || (props && state && await canConnectToExistingChat(props, facadeChatSDK, state, dispatch, setAdapter, selection))) {
+        return;
+    }
 
     if (showPrechat) {
         const isOutOfOperatingHours = state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.OutOfOperatingHours?.toString().toLowerCase() === "true";
@@ -224,7 +222,7 @@ const setPreChatAndInitiateChat = async (facadeChatSDK: FacadeChatSDK, dispatch:
 
     const optionalParams: StartChatOptionalParams = { isProactiveChat };
     
-    await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams);
+    await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, undefined, selection);
 };
 
 /**
@@ -232,18 +230,18 @@ const setPreChatAndInitiateChat = async (facadeChatSDK: FacadeChatSDK, dispatch:
  * It resolves before React renders Active, so callers must use this value rather than reading the conversation state.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: any): Promise<boolean> => {
+const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: any, selection?: StartCache): Promise<boolean> => {
     const chatStarted = await runExclusively(
         initStartChatGuards,
         facadeChatSDK,
         "Concurrent initStartChat call ignored, a start chat operation is already in progress for this widget instance.",
-        () => initStartChatInternal(facadeChatSDK, dispatch, setAdapter, state, props, params, persistedState),
+        () => initStartChatInternal(facadeChatSDK, dispatch, setAdapter, state, props, params, persistedState, selection),
         props);
     return chatStarted === true;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: any): Promise<boolean> => {
+const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: any, selection?: StartCache): Promise<boolean> => {
     let isStartChatSuccessful = false;
     let adapter: Awaited<ReturnType<typeof createAdapter>>;
     let reconnectDiscarded = false;
@@ -288,7 +286,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         try {
             // Set custom context params. Returned (not stored module-side) so that concurrent
             // widget instances cannot overwrite each other's custom context.
-            const customContextParams = await setCustomContextParams(state, props);
+            const customContextParams = await setCustomContextParams(state, props, selection);
             const restore = cachedChatRestores.get(facadeChatSDK);
             if (restore?.cancelled) {
                 return false;
@@ -462,20 +460,20 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatSDK: FacadeChatSDK, state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any) => {
+const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatSDK: FacadeChatSDK, state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, selection: StartCache) => {
     // By pass this function in case of popout chat
     if (state?.appStates?.hideStartChatButton === true) {
         return false;
     }
 
-    const persistedState = getStateFromCache(getWidgetCacheIdfromProps(props), undefined, true);
+    const persistedState = selection.state;
 
     //Connect to only active chat session
     if (persistedState &&
         !isUndefinedOrEmpty(persistedState?.domainStates?.liveChatContext) &&
         persistedState?.appStates?.conversationState === ConversationState.Active) {
         const optionalParams = { liveChatContext: persistedState?.domainStates?.liveChatContext };
-        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState);
+        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState, selection);
         return true;
     }
     return false;
@@ -488,7 +486,7 @@ const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatS
  * independent widgets, and once per-instance start-chat guards allow them to run concurrently,
  * shared mutable state would let one widget overwrite another widget's custom context.
  */
-const setCustomContextParams = async (state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps): Promise<StartChatOptionalParams> => {
+const setCustomContextParams = async (state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, selection?: StartCache): Promise<StartChatOptionalParams> => {
 
     if (state?.domainStates?.customContext) {
         return {
@@ -498,7 +496,7 @@ const setCustomContextParams = async (state: ILiveChatWidgetContext | undefined,
 
     const widgetInstanceId = props ? getWidgetCacheIdfromProps(props) : "";
     // Add custom context only for unauthenticated chat
-    const persistedState = getStateFromCache(widgetInstanceId);
+    const persistedState = selection?.key === widgetInstanceId ? selection.state : getStateFromCache(widgetInstanceId);
     const customContextLocal = persistedState?.domainStates?.customContext ?? props?.initialCustomContext;
     if (customContextLocal) {
         TelemetryHelper.logLoadingEvent(LogLevel.INFO, {
@@ -521,27 +519,22 @@ const setCustomContextParams = async (state: ILiveChatWidgetContext | undefined,
     return {};
 };
 
-const canStartPopoutChat = async (props: ILiveChatWidgetProps) => {
-    if (props.allowSdkChatSupport === false) {
-        return false;
-    }
-
-    const popoutWidgetInstanceId = getWidgetCacheIdfromProps(props, true);
-
-    if (!isNullOrEmptyString(popoutWidgetInstanceId)) {
-        const persistedState = getStateFromCache(popoutWidgetInstanceId, undefined, true);
-
-        if (persistedState &&
-            !isUndefinedOrEmpty(persistedState?.domainStates?.liveChatContext) &&
-            persistedState?.appStates?.conversationState === ConversationState.Active) {
-            // Initiate popout chat
-            BroadcastService.postMessage({
-                eventName: BroadcastEvent.InitiateStartChatInPopoutMode
-            });
-            return true;
+export const selectStartCache = (props?: ILiveChatWidgetProps): StartCache | undefined => {
+    if (props && props.allowSdkChatSupport !== false && !props.controlProps?.hideStartChatButton) {
+        const popoutKey = getWidgetCacheIdfromProps(props, true);
+        if (!isNullOrEmptyString(popoutKey)) {
+            const popout = readStartCache(popoutKey);
+            if (!popout) {
+                return;
+            }
+            if (popout.state?.appStates?.conversationState === ConversationState.Active &&
+                !isUndefinedOrEmpty(popout.state.domainStates?.liveChatContext)) {
+                BroadcastService.postMessage({ eventName: BroadcastEvent.InitiateStartChatInPopoutMode });
+                return;
+            }
         }
     }
-    return false;
+    return readStartCache(props ? getWidgetCacheIdfromProps(props) : "");
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
