@@ -38,6 +38,7 @@ interface ChatSnapshot {
 
 export interface CheckpointRetry {
     id?: string;
+    legacyExpiry?: number;
     snapshot: ChatSnapshot;
 }
 
@@ -171,6 +172,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     // A failed base write can retry only into its original slot, never as a newer update.
                     const { snapshot } = chat.retry;
                     if (!storage || !shared || snapshot.generation !== cached?.generation ||
+                        (!snapshot.generation && chat.retry.legacyExpiry !== cached?.expiry) ||
                         snapshot.revision !== revision + 1 || snapshot.expiry < now) {
                         return true;
                     }
@@ -207,11 +209,34 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 } else if (key) {
                     let generation = cached?.generation;
                     if (shared) {
-                        pending = { snapshot: { generation, revision: revision + 1, expiry: snapshot.expiry } };
+                        pending = {
+                            legacyExpiry: generation ? undefined : cached?.expiry,
+                            snapshot: { generation, revision: revision + 1, expiry: snapshot.expiry }
+                        };
                     }
                     if (shared && !generation) {
                         generation = newGuid();
-                        storage.setItem(generationKey(key, generation), "1");
+                        const marker = generationKey(key, generation);
+                        storage.setItem(marker, "1");
+                        // Removal cannot retire a generation that did not exist yet. Recheck
+                        // the legacy entry after registration, before publishing either copy.
+                        let latest: ChatSnapshot | undefined;
+                        try {
+                            latest = readSharedChat(storage, key, now).cached;
+                        } catch (error) {
+                            storage.removeItem(marker);
+                            throw error;
+                        }
+                        if (latest?.generation || latest?.data !== cached?.data || latest?.expiry !== cached?.expiry) {
+                            storage.removeItem(marker);
+                            // Retry a matching close only against the observed upgrade. The
+                            // retry guard rejects a missing generation before registration.
+                            if (latest?.generation && latest.ids?.some(id => currentIds.includes(id) && newDiscards.includes(id))) {
+                                const retry = { generation: latest.generation, revision: (latest.revision ?? 0) + 1, expiry: snapshot.expiry };
+                                return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
+                            }
+                            return true;
+                        }
                     }
                     const metadata = {
                         ...snapshot,
@@ -260,9 +285,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         if (!Object.keys(mergeDiscards(now, itemInJson)).length) {
                             if (storageType === StorageType.localStorage) {
                                 removeSharedChat(storage, key, keys);
-                            } else {
-                                storage.removeItem(key);
+                                // Another tab can publish a replacement during removal.
+                                const afterRemoval = Date.now();
+                                const replacement = readSharedChat(storage, key, afterRemoval).cached;
+                                return replacement && replacement.expiry >= afterRemoval ? replacement.data : null;
                             }
+                            storage.removeItem(key);
                         }
                         return null;
                     }

@@ -899,6 +899,7 @@ describe("cached chat restore on reload", () => {
     });
 
     it.each([
+        { phase: "generation", replace: true }, { phase: "generation", replace: false },
         { phase: "checkpoint", replace: true }, { phase: "base", replace: true },
         { phase: "checkpoint", replace: false }, { phase: "base", replace: false },
         { phase: "checkpoint", replace: true, discard: true }
@@ -910,11 +911,13 @@ describe("cached chat restore on reload", () => {
         const old = read();
         const next = read();
         next.domainStates.liveChatContext = { requestId: "next" };
-        first({ eventName: key, payload: old });
+        if (phase !== "generation") {
+            first({ eventName: key, payload: old });
+        }
         const write = Storage.prototype.setItem;
         let interrupted = false;
         jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
-            if (!interrupted && (phase === "base" ? name === key : name.startsWith(`${key}:checkpoint:`))) {
+            if (!interrupted && (phase === "base" ? name === key : name.startsWith(`${key}:${phase}:`))) {
                 interrupted = true;
                 store.removeData(key);
                 if (replace) {
@@ -938,6 +941,35 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.liveChatContext).toEqual(next.domainStates.liveChatContext);
         store.removeData(key);
         expect(localStorage.length).toBe(0);
+    });
+
+    it("keeps a matching close when another tab upgrades the same legacy chat first", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "upgrade-close" });
+        const close = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const old = read();
+        const write = Storage.prototype.setItem;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(function (this: Storage, name, value) {
+            other({ eventName: key, payload: old });
+            write.call(this, name, value);
+        });
+        const event = close({ eventName: key, payload: { domainStates: {}, appStates: {} } }, old);
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        BroadcastService.getAnyMessage().next(event);
+        other({ eventName: key, payload: old });
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+    });
+
+    it("does not replay a failed legacy upgrade after removal", () => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "upgrade-quota" });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        });
+        const event = save({ eventName: key, payload: read() });
+        defaultClientDataStoreProvider(30).removeData(key);
+        BroadcastService.getAnyMessage().next(event);
+        expect(read().domainStates.liveChatContext).toBeUndefined();
     });
 
     it("does not restore a failed checkpoint after the cache is cleared and a new chat starts", () => {
@@ -1071,7 +1103,7 @@ describe("cached chat restore on reload", () => {
         });
         if (phase === "expiry") {
             jest.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60000);
-            store.getData(key);
+            expect(store.getData(key)).toBe(JSON.stringify(next));
         } else {
             store.removeData(key);
         }
