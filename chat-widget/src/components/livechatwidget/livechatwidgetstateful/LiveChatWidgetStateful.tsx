@@ -92,6 +92,7 @@ import { registerBroadcastServiceForStorage } from "../../../common/storage/defa
 import { setPostChatContextAndLoadSurvey } from "../common/setPostChatContextAndLoadSurvey";
 import { shouldLoadPersistentChatHistory } from "../common/liveChatConfigUtils";
 import { startProactiveChat } from "../common/startProactiveChat";
+import { unstable_batchedUpdates } from "react-dom";
 import useChatAdapterStore from "../../../hooks/useChatAdapterStore";
 import useChatContextStore from "../../../hooks/useChatContextStore";
 import useFacadeSDKStore from "../../../hooks/useFacadeChatSDKStore";
@@ -621,8 +622,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_SIZE, payload: msg?.payload });
         });
 
-        // Reset state variables
-        BroadcastService.getMessageByEventName(BroadcastEvent.RaiseErrorEvent).subscribe(() => {
+        // Legacy roots must not publish a partial reset that loses the reconnect ID.
+        BroadcastService.getMessageByEventName(BroadcastEvent.RaiseErrorEvent).subscribe(() => unstable_batchedUpdates(() => {
             const restore = cachedChatRestores.get(facadeChatSDK);
             if (restore) {
                 restore.cancelled ??= "sdkCleanupPending";
@@ -633,7 +634,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             dispatch({ type: LiveChatWidgetActionType.SET_CUSTOM_CONTEXT, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
-        });
+        }));
 
         // Retrieve convId
         BroadcastService.getMessageByEventName(BroadcastEvent.UpdateConversationDataForTelemetry).subscribe((msg: ICustomEvent) => {

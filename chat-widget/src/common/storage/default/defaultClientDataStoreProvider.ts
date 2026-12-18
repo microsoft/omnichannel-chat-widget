@@ -227,7 +227,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                     const replacement = shared && cached?.generation && cached.ids?.length && chat.ids.length &&
                         !chat.ids.some(id => cached.ids?.includes(id));
-                    if (shared && (!generation || replacement)) {
+                    if (shared && (!generation || replacement || !current)) {
                         generation = newGuid();
                         const marker = generationKey(key, generation);
                         // Expiry cleanup can see this marker before either copy of the new chat.
@@ -267,26 +267,48 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     };
                     const item = { data: delayedReset ? current.data : data, ...metadata };
                     const strItem = JSON.stringify(item);
+                    const id = shared ? newGuid() : undefined;
+                    const checkpoint = `${key}:checkpoint:${id}`;
+                    // Expiry may already have selected the base for deletion. Publish
+                    // a fresh generation's independent copy before exposing its base.
+                    let checkpointSaved = false;
+                    if (shared && !current) {
+                        try {
+                            storage.setItem(checkpoint, strItem);
+                            checkpointSaved = true;
+                        } catch (error) {
+                            // Replacing the base can still fit when a new key exceeds quota.
+                            TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
+                                Event: TelemetryEvent.ClientDataStoreProviderFailed,
+                                ExceptionDetails: error,
+                                Description: "Unable to update the chat cache checkpoints."
+                            });
+                        }
+                    }
                     try {
                         storage.setItem(key, strItem);
                     } catch (error) {
+                        if (checkpointSaved) {
+                            storage.removeItem(checkpoint);
+                        }
                         if (shared && generation && generation !== cached?.generation) {
                             storage.removeItem(generationKey(key, generation));
                         }
                         throw error;
                     }
                     committed = true;
-                    if (shared) {
+                    if (shared && !checkpointSaved) {
                         // Cleanup can retire A while B is about to publish. Retry B only
                         // into an empty cache, never after its own base was removed.
                         if (replacement && storage.getItem(generationKey(key, generation)) === null && storage.getItem(key) === strItem) {
                             const retry = { revision: 1, expiry: snapshot.expiry };
                             return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
                         }
-                        const id = newGuid();
                         // Only a delayed cleanup saves a different payload from the broadcast.
                         pending = { id, snapshot: delayedReset ? item : metadata };
-                        storage.setItem(`${key}:checkpoint:${id}`, strItem);
+                        storage.setItem(checkpoint, strItem);
+                    }
+                    if (shared) {
                         pending = undefined;
                         keys.forEach(name => storage.removeItem(name));
                     }
