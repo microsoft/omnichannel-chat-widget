@@ -44,7 +44,9 @@ export const registerBroadcastServiceForStorage = (widgetCacheId: string, ttlInM
         }
         // A reconnect-only restore can publish a refreshed ID before sign-out clears it.
         const discardedIds = chatKeys(discarded, reconnectId);
-        const event = discardedIds.length ? { ...message, discardedIds } : message;
+        const event = discardedIds.length
+            ? { ...message, discardedIds: [...new Set([...(message.discardedIds ?? []), ...discardedIds])] }
+            : message;
         const result = save(event);
         if (typeof result === "object") {
             return { ...event, retryCheckpoint: result };

@@ -338,6 +338,57 @@ describe("cached chat restore on reload", () => {
         }
     });
 
+    it("discards the signed-out reconnect and its replacement when an error cancels adapter setup", async () => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, {
+            widgetId: "cancel-replaced-reconnect", popoutReconnectId: "previous", signedOut: true
+        });
+        const original = read();
+        const replacement = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.startChat.mockResolvedValueOnce(undefined);
+        sdk.getCurrentLiveChatContext.mockResolvedValue(replacement);
+        const widget = render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.createChatAdapter).toHaveBeenCalled());
+        const active = read();
+        expect(active.domainStates.liveChatContext).toEqual(replacement);
+        expect(active.appStates.conversationState).toBe(ConversationState.Active);
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.RaiseErrorEvent }));
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        for (const payload of [original, active]) {
+            act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload }));
+            expect(read().domainStates.liveChatContext).toBeUndefined();
+            expect(read().appStates.reconnectId).toBeUndefined();
+        }
+        widget.unmount();
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        expect(sdk.getConversationDetails).toHaveBeenCalledTimes(1);
+        // A popout starts a fresh chat automatically, without either saved identity.
+        expect(sdk.startChat).toHaveBeenCalledTimes(2);
+        expect(sdk.startChat).not.toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: expect.anything() }));
+        expect(sdk.startChat).not.toHaveBeenNthCalledWith(2, expect.objectContaining({ reconnectId: expect.anything() }));
+    });
+
+    it.each([false, true])("releases a late SDK start after another tab closes the chat (signed out: %s)", async signedOut => {
+        const widgetId = `close-during-start-${signedOut}`;
+        const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId, signedOut });
+        let finish!: () => void;
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.startChat.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+        render(<LiveChatWidget {...props} />);
+        await waitFor(() => expect(sdk.startChat).toHaveBeenCalled());
+        TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+        await act(async () => {
+            BroadcastService.postMessage({ eventName: getWidgetEndChatEventName("org", widgetId, ""), payload: { runtimeId: "another-tab" } });
+        });
+        expect(sdk.endChat).not.toHaveBeenCalled();
+        await act(async () => { finish(); });
+        expect(sdk.createChatAdapter).not.toHaveBeenCalled();
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        expect(read().appStates.conversationState).toBe(ConversationState.Closed);
+        expect(sdk.endChat).toHaveBeenCalledTimes(1);
+        expect(sdk.endChat).toHaveBeenCalledWith({ isSessionEnded: !signedOut });
+    });
+
     it.each(["reload", "reconnect", "replacement", "replacement context"])("cancels a pending %s on RaiseErrorEvent", async phase => {
         const { sdk, props, read } = setup(false, ConversationState.Active, liveChatContext, {
             signedOut: phase.startsWith("replacement"), autoReconnect: phase === "reconnect", widgetId: `cancel-${phase}`

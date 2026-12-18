@@ -441,7 +441,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             }
             setAdapter(undefined);
         }
-        if (cancelled === "error" && isStartChatSuccessful) {
+        if (cancelled === "sdkCleanupPending" && isStartChatSuccessful) {
             // Disconnect a shared reconnect locally. Only sign-out started a new server chat.
             await forceEndChat(facadeChatSDK, !reconnectDiscarded);
         }

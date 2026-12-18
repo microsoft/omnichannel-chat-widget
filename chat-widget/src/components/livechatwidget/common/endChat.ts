@@ -143,7 +143,8 @@ const prepareEndChat = async (props: ILiveChatWidgetProps, facadeChatSDK: Facade
 const endChat = async (props: ILiveChatWidgetProps, facadeChatSDK: any, state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, setWebChatStyles: any, adapter: any,
     skipEndChatSDK?: boolean, skipCloseChat?: boolean, postMessageToOtherTab?: boolean) => {
 
-    if (!skipEndChatSDK && facadeChatSDK?.getChatSDK()?.conversation) {
+    const endSdkChat = !skipEndChatSDK && !!facadeChatSDK?.getChatSDK()?.conversation;
+    if (endSdkChat) {
         const inMemoryState = executeReducer(state, { type: LiveChatWidgetActionType.GET_IN_MEMORY_STATE, payload: null });
         let isSessionEnded = inMemoryState?.appStates?.chatDisconnectEventReceived;
         if (!isSessionEnded) {
@@ -210,7 +211,11 @@ const endChat = async (props: ILiveChatWidgetProps, facadeChatSDK: any, state: I
     if (!skipCloseChat) {
         const restore = cachedChatRestores.get(facadeChatSDK);
         if (restore) {
-            restore.cancelled = "close";
+            if (endSdkChat) {
+                restore.cancelled = "sdkCleanupHandled";
+            } else {
+                restore.cancelled ??= "sdkCleanupPending";
+            }
         }
         try {
             adapter?.end();

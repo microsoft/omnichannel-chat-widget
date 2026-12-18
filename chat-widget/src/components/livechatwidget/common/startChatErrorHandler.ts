@@ -274,7 +274,7 @@ const handleInvalidOrClosedConversation = (dispatch: Dispatch<ILiveChatWidgetAct
     };
     if (restore) {
         // Publish a scoped discard before the restore writer releases the cache.
-        restore.cancelled = "close";
+        restore.cancelled = "sdkCleanupHandled";
         flushSync(reset);
     } else {
         reset();
