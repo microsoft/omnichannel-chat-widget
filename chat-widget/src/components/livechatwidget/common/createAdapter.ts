@@ -11,11 +11,6 @@ import { NotificationScenarios } from "../../webchatcontainerstateful/webchatcon
 import { PauseActivitySubscriber } from "./ActivitySubscriber/PauseActivitySubscriber";
 import { defaultMiddlewareLocalizedTexts } from "../../webchatcontainerstateful/common/defaultProps/defaultMiddlewareLocalizedTexts";
 
-const defaultBotAuthConfig = {
-    fetchBotAuthConfigRetries: 3,
-    fetchBotAuthConfigRetryInterval: 1000
-};
-
 export const createAdapter = async (facadeChatSDK: FacadeChatSDK, props?: ILiveChatWidgetProps) => {
     const chatAdapterOptionalParams = {
         IC3Adapter: {
@@ -47,9 +42,10 @@ export const createAdapter = async (facadeChatSDK: FacadeChatSDK, props?: ILiveC
 
     if (isMocked !== true ) {
 
+        // Unset values use the subscriber's defaults (3 retries, 1000 ms), which it can then extend.
         const botAuthActivitySubscriberOptionalParams = {
-            fetchBotAuthConfigRetries: props?.webChatContainerProps?.botAuthConfig?.fetchBotAuthConfigRetries || defaultBotAuthConfig.fetchBotAuthConfigRetries,
-            fetchBotAuthConfigRetryInterval: props?.webChatContainerProps?.botAuthConfig?.fetchBotAuthConfigRetryInterval || defaultBotAuthConfig.fetchBotAuthConfigRetryInterval,
+            fetchBotAuthConfigRetries: props?.webChatContainerProps?.botAuthConfig?.fetchBotAuthConfigRetries,
+            fetchBotAuthConfigRetryInterval: props?.webChatContainerProps?.botAuthConfig?.fetchBotAuthConfigRetryInterval,
             fallbackShowSignInCard: props?.webChatContainerProps?.botAuthConfig?.fallbackShowSignInCard
         };
 
