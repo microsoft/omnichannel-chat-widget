@@ -256,6 +256,14 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                     committed = true;
                     if (shared) {
+                        // Cleanup can retire A while B is about to publish. Retry B only
+                        // into an empty cache, never after its own base was removed.
+                        if (cached?.generation && cached.ids?.length && chat.ids.length &&
+                            !chat.ids.some(id => cached.ids?.includes(id)) &&
+                            storage.getItem(generationKey(key, cached.generation)) === null && storage.getItem(key) === strItem) {
+                            const retry = { revision: 1, expiry: snapshot.expiry };
+                            return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
+                        }
                         const id = newGuid();
                         // Only a delayed cleanup saves a different payload from the broadcast.
                         pending = { id, snapshot: delayedReset ? item : metadata };

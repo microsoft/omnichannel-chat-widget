@@ -1088,6 +1088,50 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.liveChatContext).toBeUndefined();
     });
 
+    it.each(["removal", "expiry", "another replacement", "close after publication"])(
+        "keeps a distinct chat that starts its base write across cleanup (%s)", phase => {
+            const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `publish-${phase}` });
+            const store = defaultClientDataStoreProvider(30);
+            const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+            const a = read();
+            const b = read();
+            b.domainStates.liveChatContext = { requestId: "B" };
+            const c = read();
+            c.domainStates.liveChatContext = { requestId: "C" };
+            save({ eventName: key, payload: a });
+            if (phase === "expiry") {
+                jest.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60000);
+            }
+            const write = Storage.prototype.setItem;
+            let interrupted = false;
+            jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+                if (!interrupted && name === key) {
+                    interrupted = true;
+                    if (phase === "close after publication") {
+                        write.call(this, name, value);
+                        store.removeData(key);
+                        return;
+                    }
+                    if (phase === "expiry") {
+                        store.getData(key);
+                    } else {
+                        store.removeData(key);
+                    }
+                    if (phase === "another replacement") {
+                        save({ eventName: key, payload: c });
+                    }
+                }
+                write.call(this, name, value);
+            });
+            const event = save({ eventName: key, payload: b });
+            expect(interrupted).toBe(true);
+            const expected = phase === "another replacement" ? c : phase === "close after publication" ? undefined : b;
+            expect(read().domainStates.liveChatContext).toEqual(expected?.domainStates.liveChatContext);
+            BroadcastService.getAnyMessage().next(event);
+            expect(read().domainStates.liveChatContext).toEqual(expected?.domainStates.liveChatContext);
+        }
+    );
+
     it.each(["expiry", "removal"])("preserves a replacement saved during %s of a matching chat", phase => {
         const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `remove-${phase}` });
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
