@@ -63,26 +63,25 @@ const mergeDiscards = (now: number, ...snapshots: (ChatSnapshot | undefined)[]) 
     return merged;
 };
 
-const checkpointKeys = (storage: Storage, key: string) => {
-    const prefix = `${key}:checkpoint:`;
-    return Object.keys(storage).filter(name => name.startsWith(prefix));
-};
-
 const generationKey = (key: string, generation = "") => `${key}:generation:${generation}`;
 
-// A writer can resume after removal at either setItem. Only a new cache creates
-// a generation key. Publishing a late base or checkpoint cannot recreate it.
-const removeSharedChat = (storage: Storage, key: string, keys: string[]) => {
+const sharedKeys = (storage: Storage, key: string) => {
+    const names = Object.keys(storage);
     const prefix = generationKey(key);
-    const generations = Object.keys(storage).filter(name => name.startsWith(prefix));
-    storage.removeItem(key);
+    return {
+        keys: names.filter(name => name.startsWith(`${key}:checkpoint:`)),
+        generations: names.filter(name => name.startsWith(prefix))
+    };
+};
+
+// Retire only the generations observed with the entry. A late checkpoint cannot
+// keep one alive, and a replacement can publish its base before its checkpoint.
+const removeSharedChat = (storage: Storage, key: string, { keys, generations }: ReturnType<typeof sharedKeys>) => {
+    generations.forEach(name => storage.removeItem(name));
     keys.forEach(name => storage.removeItem(name));
-    // A replacement saved during removal still owns its generation.
-    const remaining = new Set(checkpointKeys(storage, key).map(name => readSnapshot(storage, name)?.generation));
-    for (const name of generations) {
-        if (!remaining.has(name.slice(prefix.length))) {
-            storage.removeItem(name);
-        }
+    const base = readSnapshot(storage, key);
+    if (!base?.generation || storage.getItem(generationKey(key, base.generation)) === null) {
+        storage.removeItem(key);
     }
 };
 
@@ -90,25 +89,26 @@ const removeSharedChat = (storage: Storage, key: string, keys: string[]) => {
 // published or retired a checkpoint during this read. Never use a torn snapshot.
 const readCheckpoints = (storage: Storage, key: string) => {
     const live = (snapshot?: ChatSnapshot) => !snapshot?.generation || storage.getItem(generationKey(key, snapshot.generation)) !== null;
-    let keys = checkpointKeys(storage, key);
+    let observed = sharedKeys(storage, key);
     for (let attempt = 0; attempt < 3; attempt++) {
+        const { keys } = observed;
         const snapshots = keys.map(name => readSnapshot(storage, name));
         const base = readSnapshot(storage, key);
         const active = snapshots.filter(live);
         const activeBase = live(base) ? base : undefined;
-        const current = checkpointKeys(storage, key);
-        if (current.length === keys.length && current.every(name => keys.includes(name)) && snapshots.every(Boolean)) {
-            return { keys, snapshots: active, base: activeBase };
+        const current = sharedKeys(storage, key);
+        if (current.keys.length === keys.length && current.keys.every(name => keys.includes(name)) && snapshots.every(Boolean)) {
+            return { ...observed, snapshots: active, base: activeBase };
         }
-        keys = current;
+        observed = current;
     }
     throw new Error("Chat cache checkpoints changed during each read attempt.");
 };
 
 const readSharedChat = (storage: Storage, key: string, now: number) => {
-    const { keys, snapshots, base } = readCheckpoints(storage, key);
+    const { keys, generations, snapshots, base } = readCheckpoints(storage, key);
     if (!keys.length) {
-        return { keys, cached: base };
+        return { keys, generations, cached: base };
     }
     const discardedIds = mergeDiscards(now, base, ...snapshots);
     let latest: ChatSnapshot | undefined;
@@ -128,7 +128,7 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
             latest = { ...base, ids, revision: latest?.revision, generation: latest?.generation };
         }
     }
-    return { keys, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
+    return { keys, generations, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
 };
 
 interface DefaultClientDataStore extends IContextDataStore {
@@ -157,7 +157,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     // revision would overwrite later updates and extend the original expiry.
                     const { id, snapshot } = chat.retry;
                     const name = `${key}:checkpoint:${id}`;
-                    if (storage && shared && cached && snapshot.generation === cached.generation && !keys.includes(name)) {
+                    if (storage && shared && cached && snapshot.generation &&
+                        storage.getItem(generationKey(key, snapshot.generation)) !== null && !keys.some(slot => slot === name)) {
                         if (snapshot.expiry >= now && !snapshot.ids?.some(chatId => (cached.discardedIds?.[chatId] ?? 0) >= now)) {
                             storage.setItem(name, JSON.stringify({ data, ...snapshot }));
                         } else if (Object.keys(mergeDiscards(now, snapshot)).length) {
@@ -214,12 +215,14 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             snapshot: { generation, revision: revision + 1, expiry: snapshot.expiry }
                         };
                     }
-                    if (shared && !generation) {
+                    const replacement = shared && cached?.generation && cached.ids?.length && chat.ids.length &&
+                        !chat.ids.some(id => cached.ids?.includes(id));
+                    if (shared && (!generation || replacement)) {
                         generation = newGuid();
                         const marker = generationKey(key, generation);
                         storage.setItem(marker, "1");
                         // Removal cannot retire a generation that did not exist yet. Recheck
-                        // the legacy entry after registration, before publishing either copy.
+                        // the original entry after registration, before publishing either copy.
                         let latest: ChatSnapshot | undefined;
                         try {
                             latest = readSharedChat(storage, key, now).cached;
@@ -227,8 +230,13 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             storage.removeItem(marker);
                             throw error;
                         }
-                        if (latest?.generation || latest?.data !== cached?.data || latest?.expiry !== cached?.expiry) {
+                        const legacyChanged = !cached?.generation && (latest?.data !== cached?.data || latest?.expiry !== cached?.expiry);
+                        if (latest?.generation !== cached?.generation || legacyChanged) {
                             storage.removeItem(marker);
+                            if (replacement && !latest) {
+                                const retry = { revision: 1, expiry: snapshot.expiry };
+                                return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
+                            }
                             // Retry a matching close only against the observed upgrade. The
                             // retry guard rejects a missing generation before registration.
                             if (latest?.generation && latest.ids?.some(id => currentIds.includes(id) && newDiscards.includes(id))) {
@@ -249,7 +257,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     try {
                         storage.setItem(key, strItem);
                     } catch (error) {
-                        if (shared && generation && !cached?.generation) {
+                        if (shared && generation && generation !== cached?.generation) {
                             storage.removeItem(generationKey(key, generation));
                         }
                         throw error;
@@ -258,9 +266,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     if (shared) {
                         // Cleanup can retire A while B is about to publish. Retry B only
                         // into an empty cache, never after its own base was removed.
-                        if (cached?.generation && cached.ids?.length && chat.ids.length &&
-                            !chat.ids.some(id => cached.ids?.includes(id)) &&
-                            storage.getItem(generationKey(key, cached.generation)) === null && storage.getItem(key) === strItem) {
+                        if (replacement && storage.getItem(generationKey(key, generation)) === null && storage.getItem(key) === strItem) {
                             const retry = { revision: 1, expiry: snapshot.expiry };
                             return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
                         }
@@ -286,13 +292,13 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             if (isCookieAllowed()) {
                 const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
                 const now = Date.now();
-                const { keys, cached: itemInJson } = storageType === StorageType.localStorage
-                    ? readSharedChat(storage, key, now) : { keys: [], cached: readSnapshot(storage, key) };
+                const { keys, generations, cached: itemInJson } = storageType === StorageType.localStorage
+                    ? readSharedChat(storage, key, now) : { keys: [], generations: [], cached: readSnapshot(storage, key) };
                 if (itemInJson) {
                     if (now > itemInJson.expiry) {
                         if (!Object.keys(mergeDiscards(now, itemInJson)).length) {
                             if (storageType === StorageType.localStorage) {
-                                removeSharedChat(storage, key, keys);
+                                removeSharedChat(storage, key, { keys, generations });
                                 // Another tab can publish a replacement during removal.
                                 const afterRemoval = Date.now();
                                 const replacement = readSharedChat(storage, key, afterRemoval).cached;
@@ -315,7 +321,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             if (isCookieAllowed()) {
                 if (key) {
                     if (storageType === StorageType.localStorage) {
-                        removeSharedChat(localStorage, key, checkpointKeys(localStorage, key));
+                        removeSharedChat(localStorage, key, sharedKeys(localStorage, key));
                     } else {
                         sessionStorage.removeItem(key);
                     }

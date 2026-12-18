@@ -789,7 +789,10 @@ describe("cached chat restore on reload", () => {
         let failed = false;
         const spy = jest.spyOn(Storage.prototype, "setItem");
         spy.mockImplementationOnce(function (this: Storage, name, value) {
-            spy.mockImplementationOnce(write).mockImplementationOnce(() => {
+            spy.mockImplementation(function (this: Storage, slot, item) {
+                if (failed || !slot.startsWith(`${key}:checkpoint:`)) {
+                    return write.call(this, slot, item);
+                }
                 failed = true;
                 throw new DOMException("Quota exceeded", "QuotaExceededError");
             });
@@ -1088,8 +1091,8 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.liveChatContext).toBeUndefined();
     });
 
-    it.each(["removal", "expiry", "another replacement", "close after publication"])(
-        "keeps a distinct chat that starts its base write across cleanup (%s)", phase => {
+    it.each(["removal", "expiry", "another replacement", "replacement before registration", "close after publication"])(
+        "keeps a distinct chat that starts its write across cleanup (%s)", phase => {
             const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `publish-${phase}` });
             const store = defaultClientDataStoreProvider(30);
             const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
@@ -1105,7 +1108,7 @@ describe("cached chat restore on reload", () => {
             const write = Storage.prototype.setItem;
             let interrupted = false;
             jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
-                if (!interrupted && name === key) {
+                if (!interrupted && (phase === "replacement before registration" ? name.startsWith(`${key}:generation:`) : name === key)) {
                     interrupted = true;
                     if (phase === "close after publication") {
                         write.call(this, name, value);
@@ -1117,7 +1120,7 @@ describe("cached chat restore on reload", () => {
                     } else {
                         store.removeData(key);
                     }
-                    if (phase === "another replacement") {
+                    if (phase === "another replacement" || phase === "replacement before registration") {
                         save({ eventName: key, payload: c });
                     }
                 }
@@ -1125,12 +1128,86 @@ describe("cached chat restore on reload", () => {
             });
             const event = save({ eventName: key, payload: b });
             expect(interrupted).toBe(true);
-            const expected = phase === "another replacement" ? c : phase === "close after publication" ? undefined : b;
+            const expected = phase.includes("replacement") ? c : phase === "close after publication" ? undefined : b;
             expect(read().domainStates.liveChatContext).toEqual(expected?.domainStates.liveChatContext);
             BroadcastService.getAnyMessage().next(event);
             expect(read().domainStates.liveChatContext).toEqual(expected?.domainStates.liveChatContext);
         }
     );
+
+    it.each(["during", "after"])("rejects a checkpoint for A published %s removal of its base", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `late-checkpoint-${phase}` });
+        const store = defaultClientDataStoreProvider(30);
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const a = read();
+        save({ eventName: key, payload: a });
+        const write = Storage.prototype.setItem;
+        const remove = Storage.prototype.removeItem;
+        let published = false;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (name.startsWith(`${key}:checkpoint:`) && !published) {
+                const publish = () => {
+                    write.call(this, name, value);
+                    published = true;
+                };
+                jest.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, slot) {
+                    remove.call(this, slot);
+                    if (slot === key && phase === "during") {
+                        publish();
+                    }
+                });
+                store.removeData(key);
+                if (phase === "after") {
+                    publish();
+                }
+                return;
+            }
+            write.call(this, name, value);
+        });
+        const event = save({ eventName: key, payload: a });
+        expect(published).toBe(true);
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+        BroadcastService.getAnyMessage().next(event);
+        expect(read().domainStates.liveChatContext).toBeUndefined();
+    });
+
+    it.each(["none", "close", "replacement"])("keeps a replacement whose checkpoint follows expiry cleanup (later action: %s)", action => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `split-expiry-${action}` });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const store = defaultClientDataStoreProvider(30);
+        const a = read();
+        const b = read();
+        b.domainStates.liveChatContext = { requestId: "B" };
+        const c = read();
+        c.domainStates.liveChatContext = { requestId: "C" };
+        save({ eventName: key, payload: a });
+        jest.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60000);
+        const write = Storage.prototype.setItem;
+        const remove = Storage.prototype.removeItem;
+        let publish: (() => void) | undefined;
+        jest.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(function (this: Storage, slot) {
+            jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+                if (!publish && name.startsWith(`${key}:checkpoint:`)) {
+                    publish = () => write.call(this, name, value);
+                    return;
+                }
+                write.call(this, name, value);
+            });
+            save({ eventName: key, payload: b }, a);
+            remove.call(this, slot);
+        });
+        const first = store.getData(key);
+        expect(publish).toBeDefined();
+        if (action === "close") {
+            store.removeData(key);
+        } else if (action === "replacement") {
+            save({ eventName: key, payload: c }, b);
+        }
+        publish?.();
+        const expected = action === "close" ? undefined : action === "replacement" ? c : b;
+        expect(read().domainStates.liveChatContext).toEqual(expected?.domainStates.liveChatContext);
+        expect(first).toBe(JSON.stringify(b));
+    });
 
     it.each(["expiry", "removal"])("preserves a replacement saved during %s of a matching chat", phase => {
         const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `remove-${phase}` });
