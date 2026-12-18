@@ -6,7 +6,7 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 export const cachedChatRestores = new WeakMap<FacadeChatSDK, {
     saved: ILiveChatWidgetContext;
     fromAnotherTab?: boolean;
-    cancelled?: boolean;
+    cancelled?: "error" | "close";
     discarded?: boolean;
     discardedReconnectId?: string;
 }>();

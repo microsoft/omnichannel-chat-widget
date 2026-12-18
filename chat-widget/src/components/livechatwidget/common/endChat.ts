@@ -210,7 +210,7 @@ const endChat = async (props: ILiveChatWidgetProps, facadeChatSDK: any, state: I
     if (!skipCloseChat) {
         const restore = cachedChatRestores.get(facadeChatSDK);
         if (restore) {
-            restore.cancelled = true;
+            restore.cancelled = "close";
         }
         try {
             adapter?.end();

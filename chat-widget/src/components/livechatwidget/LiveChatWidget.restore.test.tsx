@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
-import { OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
+import { ChatSDKError, ChatSDKErrorName, OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
 import { E2VVOptions, LiveWorkItemState, StorageType } from "../../common/Constants";
 import { BroadcastEvent } from "../../common/telemetry/TelemetryConstants";
 import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
@@ -13,7 +13,10 @@ import { ConversationState } from "../../contexts/common/ConversationState";
 import { getLiveChatWidgetContextInitialState } from "../../contexts/common/LiveChatWidgetContextInitialState";
 import LiveChatWidget from "./LiveChatWidget";
 
-jest.mock("@microsoft/omnichannel-chat-sdk", () => ({ OmnichannelChatSDK: jest.fn(), ChatSDKError: class extends Error {}, uuidv4: () => "fresh" }));
+jest.mock("@microsoft/omnichannel-chat-sdk", () => ({
+    OmnichannelChatSDK: jest.fn(), ChatSDKError: class extends Error {}, uuidv4: () => "fresh",
+    ChatSDKErrorName: { InvalidConversation: "InvalidConversation", ClosedConversation: "ClosedConversation" }
+}));
 jest.mock("@microsoft/omnichannel-chat-components", () => Object.create(jest.requireActual("@microsoft/omnichannel-chat-components"), {
     ChatButton: { value: ({ controlProps }: { controlProps: { onClick: () => void } }) => <button onClick={controlProps.onClick}>Start</button> },
     Header: { value: ({ controlProps }: { controlProps: { onMinimizeClick: () => void } }) => <button onClick={controlProps.onMinimizeClick}>Minimize</button> },
@@ -364,6 +367,12 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.liveChatContext).toBeUndefined();
         expect(read().domainStates.chatToken).toBeUndefined();
         expect(sdk.createChatAdapter).not.toHaveBeenCalled();
+        if (phase === "reconnect") {
+            expect(sdk.endChat).not.toHaveBeenCalled();
+        } else {
+            expect(sdk.endChat).toHaveBeenCalledTimes(1);
+            expect(sdk.endChat).toHaveBeenCalledWith({ isSessionEnded: phase === "reload" });
+        }
     });
 
     it.each(["start", "adapter", "token", "replacement context", "final context"])("stays closed when %s rejects after restore cancellation", async phase => {
@@ -374,6 +383,9 @@ describe("cached chat restore on reload", () => {
         sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
         sdk.startChat.mockResolvedValue(undefined);
         const adapter = { end: jest.fn() };
+        if (phase === "final context") {
+            adapter.end.mockImplementation(() => { throw new Error("Adapter already disconnected"); });
+        }
         sdk.createChatAdapter.mockResolvedValue(adapter);
         sdk.getChatToken.mockResolvedValue(liveChatContext.chatToken);
         const blocked = phase === "start" ? sdk.startChat : phase === "adapter" ? sdk.createChatAdapter :
@@ -392,8 +404,14 @@ describe("cached chat restore on reload", () => {
         if (signedOut) {
             expect(sdk.createChatAdapter).not.toHaveBeenCalled();
         }
-        if (phase === "token") {
+        if (phase === "token" || phase === "final context") {
             expect(adapter.end).toHaveBeenCalledTimes(1);
+        }
+        if (phase === "start") {
+            expect(sdk.endChat).not.toHaveBeenCalled();
+        } else {
+            expect(sdk.endChat).toHaveBeenCalledTimes(1);
+            expect(sdk.endChat).toHaveBeenCalledWith({ isSessionEnded: !signedOut });
         }
     });
 
@@ -1181,6 +1199,34 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates.isUserAuthenticated).toBe(false);
         await act(async () => { render(<LiveChatWidget {...props} />); });
         expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: replacement }));
+    });
+
+    it.each([
+        { error: ChatSDKErrorName.InvalidConversation, newer: true, legacyRoot: false },
+        { error: ChatSDKErrorName.ClosedConversation, newer: true, legacyRoot: true },
+        { error: ChatSDKErrorName.ClosedConversation, newer: false, legacyRoot: false }
+    ])("discards only the failed restore after $error (newer: $newer)", async ({ error, newer, legacyRoot }) => {
+        const { sdk, props, key, read, post } = setup(false, ConversationState.Active, liveChatContext);
+        const saved = read();
+        let fail!: () => void;
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.startChat.mockReturnValueOnce(new Promise<void>((_, reject) => { fail = () => reject(new ChatSDKError(error)); }));
+        post.mockImplementation(() => undefined);
+        const widget = render(<LiveChatWidget {...props} />, { legacyRoot });
+        await waitFor(() => expect(sdk.startChat).toHaveBeenCalled());
+        const replacement = read();
+        replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        if (newer) {
+            registerBroadcastServiceForStorage(key, 30, StorageType.localStorage)({ eventName: key, payload: replacement });
+        }
+        await act(async () => { fail(); });
+        expect(widget.getByText("Start")).toBeDefined();
+        const expected = newer ? replacement.domainStates.liveChatContext : undefined;
+        expect(read().domainStates.liveChatContext).toEqual(expected);
+        act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: saved }));
+        expect(read().domainStates.liveChatContext).toEqual(expected);
+        expect(read().appStates.conversationState).toBe(newer ? ConversationState.Active : ConversationState.Closed);
+        expect(read().appStates.unreadMessageCount).toBe(newer ? 3 : 0);
     });
 
     it("saves a failed restore even when the error pane uses Loading", async () => {

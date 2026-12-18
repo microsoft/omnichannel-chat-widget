@@ -622,7 +622,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         BroadcastService.getMessageByEventName(BroadcastEvent.RaiseErrorEvent).subscribe(() => {
             const restore = cachedChatRestores.get(facadeChatSDK);
             if (restore) {
-                restore.cancelled = true;
+                restore.cancelled ??= "error";
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
             }
             dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });

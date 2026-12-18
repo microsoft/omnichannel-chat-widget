@@ -3,7 +3,7 @@ import { Constants, LiveWorkItemState, WidgetLoadTelemetryMessage } from "../../
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
 import { handleChatReconnect, isPersistentEnabled, isReconnectEnabled } from "./reconnectChatHelper";
-import { handleStartChatError, logStartChatComplete, logWidgetLoadComplete } from "./startChatErrorHandler";
+import { forceEndChat, handleStartChatError, logStartChatComplete, logWidgetLoadComplete } from "./startChatErrorHandler";
 
 import { ActivityStreamHandler } from "./ActivityStreamHandler";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
@@ -235,6 +235,7 @@ const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<IL
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: any): Promise<boolean> => {
     let isStartChatSuccessful = false;
+    let adapter: Awaited<ReturnType<typeof createAdapter>>;
     let reconnectDiscarded = false;
     let replacementContext: object | undefined;
     const persistentChatEnabled = isPersistentChatEnabled(state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode);
@@ -326,11 +327,11 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             } else {
                 await facadeChatSDK.startChat(startChatOptionalParams);
             }
+            isStartChatSuccessful = true;
             if (restore?.cancelled) {
                 return false;
             }
             logStartChatComplete();
-            isStartChatSuccessful = true;
             // After sign-out the SDK starts a different chat. Save it before adapter setup can stall.
             if (reconnectDiscarded && !persistentChatEnabled) {
                 try {
@@ -350,9 +351,18 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                     });
                 }
             }
-            await createAdapterAndSubscribe(facadeChatSDK, dispatch, setAdapter, startTime, props);
+            adapter = await createAdapter(facadeChatSDK, props);
             if (restore?.cancelled) {
                 return false;
+            }
+            setAdapter(adapter);
+            const chatToken = await facadeChatSDK.getChatToken();
+            if (restore?.cancelled) {
+                return false;
+            }
+            dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: chatToken });
+            if (chatToken?.chatId && chatToken?.visitorId) {
+                adapter?.activity$?.subscribe(createOnNewAdapterActivityHandler(chatToken.chatId, chatToken.visitorId, startTime));
             }
 
         } catch (error) {
@@ -419,39 +429,28 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         }
         return false;
     } finally {
+        const cancelled = cachedChatRestores.get(facadeChatSDK)?.cancelled;
+        if (cancelled && adapter) {
+            try {
+                adapter.end?.();
+            } catch (error) {
+                TelemetryHelper.logWebChatEvent(LogLevel.ERROR, {
+                    Event: TelemetryEvent.EndingAdapterAfterDisconnectionError,
+                    ExceptionDetails: { exception: error }
+                });
+            }
+            setAdapter(undefined);
+        }
+        if (cancelled === "error" && isStartChatSuccessful) {
+            // Disconnect a shared reconnect locally. Only sign-out started a new server chat.
+            await forceEndChat(facadeChatSDK, !reconnectDiscarded);
+        }
         if (persistedState) {
             cachedChatRestores.delete(facadeChatSDK);
         }
     }
 };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const createAdapterAndSubscribe = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, startTime: number,  props?: ILiveChatWidgetProps) => {
-    // New adapter creation
-    const newAdapter = await createAdapter(facadeChatSDK, props);
-    const restore = cachedChatRestores.get(facadeChatSDK);
-    if (restore?.cancelled) {
-        newAdapter?.end?.();
-        return;
-    }
-    setAdapter(newAdapter);
-
-    try {
-        const chatToken = await facadeChatSDK?.getChatToken();
-        if (restore?.cancelled) {
-            return;
-        }
-        dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: chatToken });
-        if (chatToken?.chatId && chatToken?.visitorId) {
-            newAdapter?.activity$?.subscribe(createOnNewAdapterActivityHandler(chatToken.chatId, chatToken.visitorId, startTime));
-        }
-    } finally {
-        if (restore?.cancelled) {
-            newAdapter?.end?.();
-            setAdapter(undefined);
-        }
-    }
-};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const canConnectToExistingChat = async (props: ILiveChatWidgetProps, facadeChatSDK: FacadeChatSDK, state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any) => {
     // By pass this function in case of popout chat
