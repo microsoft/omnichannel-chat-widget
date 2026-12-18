@@ -67,16 +67,37 @@ const checkpointKeys = (storage: Storage, key: string) => {
     return Object.keys(storage).filter(name => name.startsWith(prefix));
 };
 
+const generationKey = (key: string, generation = "") => `${key}:generation:${generation}`;
+
+// A writer can resume after removal at either setItem. Only a new cache creates
+// a generation key. Publishing a late base or checkpoint cannot recreate it.
+const removeSharedChat = (storage: Storage, key: string, keys: string[]) => {
+    const prefix = generationKey(key);
+    const generations = Object.keys(storage).filter(name => name.startsWith(prefix));
+    storage.removeItem(key);
+    keys.forEach(name => storage.removeItem(name));
+    // A replacement saved during removal still owns its generation.
+    const remaining = new Set(checkpointKeys(storage, key).map(name => readSnapshot(storage, name)?.generation));
+    for (const name of generations) {
+        if (!remaining.has(name.slice(prefix.length))) {
+            storage.removeItem(name);
+        }
+    }
+};
+
 // Checkpoints are immutable. A different set after the base read means a writer
 // published or retired a checkpoint during this read. Never use a torn snapshot.
 const readCheckpoints = (storage: Storage, key: string) => {
+    const live = (snapshot?: ChatSnapshot) => !snapshot?.generation || storage.getItem(generationKey(key, snapshot.generation)) !== null;
     let keys = checkpointKeys(storage, key);
     for (let attempt = 0; attempt < 3; attempt++) {
         const snapshots = keys.map(name => readSnapshot(storage, name));
         const base = readSnapshot(storage, key);
+        const active = snapshots.filter(live);
+        const activeBase = live(base) ? base : undefined;
         const current = checkpointKeys(storage, key);
         if (current.length === keys.length && current.every(name => keys.includes(name)) && snapshots.every(Boolean)) {
-            return { keys, snapshots, base };
+            return { keys, snapshots: active, base: activeBase };
         }
         keys = current;
     }
@@ -140,7 +161,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             storage.setItem(name, JSON.stringify({ data, ...snapshot }));
                         } else if (Object.keys(mergeDiscards(now, snapshot)).length) {
                             // The cleanup can outlive the chat it preserved.
-                            storage.setItem(name, JSON.stringify({ expiry: 0, discardedIds: snapshot.discardedIds }));
+                            storage.setItem(name, JSON.stringify({ generation: snapshot.generation, expiry: 0, discardedIds: snapshot.discardedIds }));
                         }
                     }
                     return true;
@@ -175,16 +196,27 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         hostSnapshots.set(hostKey, snapshot);
                     }
                 } else if (key) {
+                    let generation = cached?.generation;
+                    if (shared && !generation) {
+                        generation = newGuid();
+                        storage.setItem(generationKey(key, generation), "1");
+                    }
                     const metadata = {
                         ...snapshot,
-                        // A new cache after removeData starts at revision one again.
-                        generation: shared && !cached ? newGuid() : cached?.generation,
+                        generation,
                         // A delayed cleanup adds markers, not a new version of the current chat.
                         revision: shared ? (cached?.revision ?? 0) + (delayedReset ? 0 : 1) : undefined
                     };
                     const item = { data: delayedReset ? current.data : data, ...metadata };
                     const strItem = JSON.stringify(item);
-                    storage.setItem(key, strItem);
+                    try {
+                        storage.setItem(key, strItem);
+                    } catch (error) {
+                        if (shared && generation && !cached?.generation) {
+                            storage.removeItem(generationKey(key, generation));
+                        }
+                        throw error;
+                    }
                     committed = true;
                     if (shared) {
                         const id = newGuid();
@@ -214,8 +246,11 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 if (itemInJson) {
                     if (now > itemInJson.expiry) {
                         if (!Object.keys(mergeDiscards(now, itemInJson)).length) {
-                            storage.removeItem(key);
-                            keys.forEach(name => storage.removeItem(name));
+                            if (storageType === StorageType.localStorage) {
+                                removeSharedChat(storage, key, keys);
+                            } else {
+                                storage.removeItem(key);
+                            }
                         }
                         return null;
                     }
@@ -231,10 +266,11 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             hostSnapshots.delete(`${storageType}:${key}`);
             if (isCookieAllowed()) {
                 if (key) {
-                    const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
-                    const keys = storageType === StorageType.localStorage ? checkpointKeys(storage, key) : [];
-                    storage.removeItem(key);
-                    keys.forEach(name => storage.removeItem(name));
+                    if (storageType === StorageType.localStorage) {
+                        removeSharedChat(localStorage, key, checkpointKeys(localStorage, key));
+                    } else {
+                        sessionStorage.removeItem(key);
+                    }
                 }
             } else {
                 // get data from in memory db when cookie is disabled
