@@ -13,6 +13,8 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
+import { cachedChatRestores } from "./cachedChatRestore";
+import { flushSync } from "react-dom";
 import { getWidgetCacheIdfromProps } from "../../../common/utils";
 
 // Helper function to check if error is authentication-related
@@ -191,8 +193,7 @@ export const logWidgetLoadWithUnexpectedError = (ex: any) => { // eslint-disable
     });
 };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const forceEndChat = (facadeChatSDK: FacadeChatSDK) => {
+export const forceEndChat = async (facadeChatSDK: FacadeChatSDK, isSessionEnded = false) => {
     TelemetryHelper.logSDKEvent(LogLevel.INFO, {
         Event: TelemetryEvent.PrepareEndChat,
         Description: PrepareEndChatDescriptionConstants.WidgetLoadFailedAfterSessionInit
@@ -200,7 +201,14 @@ const forceEndChat = (facadeChatSDK: FacadeChatSDK) => {
     TelemetryHelper.logSDKEvent(LogLevel.INFO, {
         Event: TelemetryEvent.EndChatSDKCall
     });
-    facadeChatSDK?.getChatSDK().endChat();
+    try {
+        await facadeChatSDK.getChatSDK().endChat({ isSessionEnded });
+    } catch (error) {
+        TelemetryHelper.logSDKEvent(LogLevel.ERROR, {
+            Event: TelemetryEvent.EndChatSDKCallFailed,
+            ExceptionDetails: { exception: error }
+        });
+    }
 };
 
 const handleWidgetUseOutsideOperatingHour = (dispatch: Dispatch<ILiveChatWidgetAction>) => {
@@ -251,13 +259,24 @@ const handleUninitializedChatSDK = (ex: any) => {
 const handleInvalidOrClosedConversation = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any) => {
     logWidgetLoadCompleteWithError(ex);
 
-    // Reset all internal states
-    callingStateCleanUp(dispatch);
-    endChatStateCleanUp(dispatch);
-    closeChatStateCleanUp(dispatch);
-    chatSDKStateCleanUp(facadeChatSDK.getChatSDK());
-    DataStoreManager.clientDataStore?.removeData(getWidgetCacheIdfromProps(props));
-
-    // Starts new chat
-    dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
+    const restore = cachedChatRestores.get(facadeChatSDK);
+    const reset = () => {
+        callingStateCleanUp(dispatch);
+        endChatStateCleanUp(dispatch);
+        closeChatStateCleanUp(dispatch);
+        chatSDKStateCleanUp(facadeChatSDK.getChatSDK());
+        if (restore) {
+            dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
+        } else {
+            DataStoreManager.clientDataStore?.removeData(getWidgetCacheIdfromProps(props));
+        }
+        dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
+    };
+    if (restore) {
+        // Publish a scoped discard before the restore writer releases the cache.
+        restore.cancelled = "sdkCleanupHandled";
+        flushSync(reset);
+    } else {
+        reset();
+    }
 };

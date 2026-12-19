@@ -3,10 +3,12 @@ import { BroadcastService, BroadcastServiceInitialize, decodeComponentString } f
 import { Components, StyleOptions } from "botframework-webchat";
 import { ConfirmationState, Constants, ConversationEndEntity, E2VVOptions, LiveWorkItemState, PrepareEndChatDescriptionConstants, StorageType, WidgetLoadCustomErrorString } from "../../../common/Constants";
 import { IStackStyles, Stack } from "@fluentui/react";
-import React, { Dispatch, useEffect, useRef, useState } from "react";
+import React, { Dispatch, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { chatSDKStateCleanUp, endChat, endChatStateCleanUp, prepareEndChat } from "../common/endChat";
-import { checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
+import { checkIfConversationStillValid, initStartChat, prepareStartChat, selectStartCache, setPreChatAndInitiateChat } from "../common/startChat";
+import type { StartCache } from "../common/cachedChatRestore";
+import { cachedChatRestores } from "../common/cachedChatRestore";
 import {
     createTimer,
     getBroadcastChannelName,
@@ -86,10 +88,12 @@ import { handleChatDisconnect } from "../common/chatDisconnectHelper";
 import { initCallingSdk } from "../common/initCallingSdk";
 import { initConfirmationPropsComposer } from "../common/initConfirmationPropsComposer";
 import { initWebChatComposer } from "../common/initWebChatComposer";
+import { chatKeys } from "../../../common/storage/default/chatKeys";
 import { registerBroadcastServiceForStorage } from "../../../common/storage/default/defaultCacheManager";
 import { setPostChatContextAndLoadSurvey } from "../common/setPostChatContextAndLoadSurvey";
 import { shouldLoadPersistentChatHistory } from "../common/liveChatConfigUtils";
 import { startProactiveChat } from "../common/startProactiveChat";
+import { unstable_batchedUpdates } from "react-dom";
 import useChatAdapterStore from "../../../hooks/useChatAdapterStore";
 import useChatContextStore from "../../../hooks/useChatContextStore";
 import useFacadeSDKStore from "../../../hooks/useFacadeChatSDKStore";
@@ -149,6 +153,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     let widgetStateEventId = "";
     const lastLWICheckTimeRef = useRef<number>(0);
     const callInProgress = useRef<boolean>(false);
+    const saveRestore = useRef<ReturnType<typeof registerBroadcastServiceForStorage>>();
+    const pendingRestoreEvent = useRef<ICustomEvent>();
+    const lastPublishedChat = useRef<ILiveChatWidgetContext>();
+    const invalidatedChatIds = useRef<string[]>();
     let optionalParams: StartChatOptionalParams;
     let activeCachedChatExist = false;
 
@@ -173,16 +181,32 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         let isChatValid = false;
         //Start a chat from cache/reconnectid
         if (activeCachedChatExist === true) {
-            dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
+            if (state.appStates.conversationState === ConversationState.Active) {
+                cachedChatRestores.set(facadeChatSDK, { saved: state });
+            }
+            const restore = cachedChatRestores.get(facadeChatSDK);
+            try {
+                dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Loading });
 
-            //Check if conversation state is not in wrapup or closed state
-            isChatValid = await checkIfConversationStillValid(facadeChatSDK, dispatch, state);
-            if (isChatValid === true) {
-                const reconnectTriggered = await isReconnectTriggered(facadeChatSDK, props, dispatch, setAdapter, initStartChat, state);
-                if (!reconnectTriggered) {
-                    await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams);
+                //Check if conversation state is not in wrapup or closed state
+                isChatValid = await checkIfConversationStillValid(facadeChatSDK, dispatch, state, () => {
+                    // React can publish cleanup after the restore record is gone.
+                    invalidatedChatIds.current = chatKeys(state);
+                });
+                if (restore?.cancelled) {
+                    return;
                 }
-                return;
+                if (isChatValid === true) {
+                    const reconnectTriggered = await isReconnectTriggered(facadeChatSDK, props, dispatch, setAdapter, initStartChat, state);
+                    if (!reconnectTriggered && !restore?.cancelled) {
+                        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams);
+                    }
+                    return;
+                }
+            } finally {
+                if (cachedChatRestores.get(facadeChatSDK) === restore) {
+                    cachedChatRestores.delete(facadeChatSDK);
+                }
             }
 
             BroadcastService.postMessage({
@@ -222,9 +246,31 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             const cacheTtlInMins = props?.controlProps?.cacheTtlInMins ?? Constants.CacheTtlInMinutes;
             const storageType = props?.useSessionStorage === true ? StorageType.sessionStorage : StorageType.localStorage;
             DataStoreManager.clientDataStore = defaultClientDataStoreProvider(cacheTtlInMins, storageType);
-            registerBroadcastServiceForStorage(widgetCacheId, cacheTtlInMins, storageType);
+            saveRestore.current = registerBroadcastServiceForStorage(widgetCacheId, cacheTtlInMins, storageType);
         } else {
-            DataStoreManager.clientDataStore = props.contextDataStore;
+            const store = props.contextDataStore;
+            DataStoreManager.clientDataStore = store;
+            let previous = chatKeys(state)[0];
+            saveRestore.current = message => {
+                try {
+                    const raw = store.getData(widgetCacheId);
+                    const current = raw ? chatKeys(JSON.parse(raw))[0] : undefined;
+                    const next = chatKeys(message.payload)[0];
+                    // Another writer can reset or replace the chat while this tab is restoring it.
+                    if (current !== previous && current !== next) {
+                        return message;
+                    }
+                    store.setData(widgetCacheId, JSON.stringify(message.payload));
+                    previous = next;
+                } catch (error) {
+                    TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
+                        Event: TelemetryEvent.ClientDataStoreProviderFailed,
+                        Description: "Unable to save the restore state in the supplied store.",
+                        ExceptionDetails: error
+                    });
+                }
+                return message;
+            };
         }
     };
 
@@ -565,9 +611,12 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                     Event: TelemetryEvent.PrepareEndChat,
                     Description: "Received EndChat BroadcastEvent from other tabs. Closing this chat."
                 });
-                endChat(props, facadeChatSDK, state, dispatch, setAdapter, setWebChatStyles, adapter, true, false, false);
-                endChatStateCleanUp(dispatch);
-                chatSDKStateCleanUp(facadeChatSDK.getChatSDK());
+                // This path skips the SDK await. Publish the close with all previous chat IDs intact.
+                unstable_batchedUpdates(() => {
+                    endChat(props, facadeChatSDK, state, dispatch, setAdapter, setWebChatStyles, adapter, true, false, false);
+                    endChatStateCleanUp(dispatch);
+                    chatSDKStateCleanUp(facadeChatSDK.getChatSDK());
+                });
                 return;
             }
         });
@@ -577,13 +626,19 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_SIZE, payload: msg?.payload });
         });
 
-        // Reset state variables
-        BroadcastService.getMessageByEventName(BroadcastEvent.RaiseErrorEvent).subscribe(() => {
+        // Legacy roots must not publish a partial reset that loses the reconnect ID.
+        BroadcastService.getMessageByEventName(BroadcastEvent.RaiseErrorEvent).subscribe(() => unstable_batchedUpdates(() => {
+            const restore = cachedChatRestores.get(facadeChatSDK);
+            if (restore) {
+                restore.cancelled ??= "sdkCleanupPending";
+                dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
+            }
+            dispatch({ type: LiveChatWidgetActionType.SET_RECONNECT_ID, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONFIG, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_CUSTOM_CONTEXT, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: undefined });
             dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
-        });
+        }));
 
         // Retrieve convId
         BroadcastService.getMessageByEventName(BroadcastEvent.UpdateConversationDataForTelemetry).subscribe((msg: ICustomEvent) => {
@@ -741,6 +796,71 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         prepareEndChat(props, facadeChatSDK, inMemoryState, dispatch, setAdapter, setWebChatStyles, adapter);
     }, [state?.appStates?.conversationEndedBy]);
 
+    const prepareWidgetStateChange = (): ICustomEvent => {
+        widgetStateEventId = getWidgetCacheIdfromProps(props);
+
+        // Keep the UI loading, but publish the latest restorable state until the adapter is ready.
+        const restore = cachedChatRestores.get(facadeChatSDK);
+        const saved = restore?.cancelled ? undefined : restore?.saved;
+        const { appStates, domainStates } = state;
+        const loading = appStates.conversationState === ConversationState.Loading &&
+            !appStates.startChatFailed && appStates.conversationEndedBy === ConversationEndEntity.NotSet;
+        const canRestore = saved && loading &&
+            (domainStates.liveChatContext === saved.domainStates.liveChatContext
+                ? !saved.appStates.reconnectId || appStates.reconnectId
+                : !isUndefinedOrEmpty(domainStates.liveChatContext));
+
+        const payload = loading && saved && restore?.fromAnotherTab && !restore.discarded ? saved : {
+            ...state,
+            appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
+        };
+        // A reconnect can publish a new ID, then a token, before the SDK returns the context.
+        const previous = lastPublishedChat.current ?? saved;
+        const previousChatId = previous && !props.contextDataStore && !props.useSessionStorage &&
+            (payload.appStates.conversationState === ConversationState.Active ||
+                (payload.appStates.startChatFailed && payload.domainStates.liveChatContext)) && chatKeys(previous)[0];
+        const { liveChatContext, chatToken } = payload.domainStates;
+        if (liveChatContext || (payload.appStates.conversationState === ConversationState.Active &&
+            (payload.appStates.reconnectId || chatToken?.chatId))) {
+            // SDK end clears the reconnect ID first. Local close clears the token first.
+            // Keep the complete identity for the discard, not for the outgoing snapshot.
+            const last = lastPublishedChat.current;
+            const clearingReconnect = last?.appStates.reconnectId && !payload.appStates.reconnectId &&
+                last.domainStates.liveChatContext === liveChatContext &&
+                (liveChatContext || (chatToken?.chatId && last.domainStates.chatToken?.chatId === chatToken.chatId));
+            const clearingToken = last?.domainStates.chatToken?.chatId && !chatToken?.chatId &&
+                !liveChatContext && payload.appStates.reconnectId && last.appStates.reconnectId === payload.appStates.reconnectId;
+            if (!clearingReconnect && !clearingToken) {
+                lastPublishedChat.current = payload;
+            }
+            invalidatedChatIds.current = undefined;
+        } else if (lastPublishedChat.current) {
+            // Close and error cleanup clear the IDs before publication. A pending lookup
+            // can also clear context without proving that the chat ended.
+            if (!restore || restore.cancelled) {
+                invalidatedChatIds.current = chatKeys(lastPublishedChat.current);
+            }
+            lastPublishedChat.current = undefined;
+        }
+        const message = {
+            eventName: widgetStateEventId,
+            ...(previousChatId && { previousChatId }),
+            ...(invalidatedChatIds.current?.length && { discardedIds: invalidatedChatIds.current }),
+            payload
+        };
+        if (saveRestore.current && (restore || props.contextDataStore)) {
+            return saveRestore.current(message, restore?.discarded ? saved : undefined, restore?.discardedReconnectId);
+        }
+        return message;
+    };
+
+    // Legacy React roots defer passive effects even after flushSync. Save before the next SDK call.
+    useLayoutEffect(() => {
+        if (cachedChatRestores.has(facadeChatSDK) && saveRestore.current) {
+            pendingRestoreEvent.current = prepareWidgetStateChange();
+        }
+    }, [state]);
+
     // Publish chat widget state
     useEffect(() => {
         // Only activate these windows events when conversation state is active and chat widget is in popout mode
@@ -761,15 +881,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             };
         }*/
 
-        widgetStateEventId = getWidgetCacheIdfromProps(props);
-
-        const chatWidgetStateChangeEvent: ICustomEvent = {
-            eventName: widgetStateEventId,
-            payload: {
-                ...state
-            }
-        };
-        BroadcastService.postMessage(chatWidgetStateChangeEvent);
+        BroadcastService.postMessage(pendingRestoreEvent.current ?? prepareWidgetStateChange());
+        pendingRestoreEvent.current = undefined;
     }, [state]);
 
     // Handle Chat disconnect cases
@@ -877,8 +990,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const endChatRelay = (adapter: any, skipEndChatSDK: any, skipCloseChat: any, postMessageToOtherTab?: boolean) => endChat(props, facadeChatSDK, state, dispatch, setAdapter, setWebChatStyles, adapter, skipEndChatSDK, skipCloseChat, postMessageToOtherTab);
     const prepareStartChatRelay = () => prepareStartChat(props, facadeChatSDK, state, dispatch, setAdapter);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const initStartChatRelay = async (optionalParams?: any, persistedState?: any): Promise<void> => {
-        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState);
+    const initStartChatRelay = async (optionalParams?: any, persistedState?: any, selection?: StartCache): Promise<void> => {
+        await initStartChat(facadeChatSDK, dispatch, setAdapter, state, props, optionalParams, persistedState, selection);
     };
     const confirmationPaneProps = initConfirmationPropsComposer(props);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1089,7 +1202,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
                         {!livechatProps.controlProps?.hideReconnectChatPane && shouldShowReconnectChatPane(state) && (decodeComponentString(livechatProps.componentOverrides?.reconnectChatPane) || <ReconnectChatPaneStateful reconnectChatProps={livechatProps.reconnectChatPaneProps} initStartChat={initStartChatRelay} />)}
 
-                        {!livechatProps.controlProps?.hidePreChatSurveyPane && shouldShowPreChatSurveyPane(state) && (decodeComponentString(livechatProps.componentOverrides?.preChatSurveyPane) || <PreChatSurveyPaneStateful surveyProps={livechatProps.preChatSurveyPaneProps} initStartChat={initStartChatRelay} />)}
+                        {!livechatProps.controlProps?.hidePreChatSurveyPane && shouldShowPreChatSurveyPane(state) && (decodeComponentString(livechatProps.componentOverrides?.preChatSurveyPane) || <PreChatSurveyPaneStateful surveyProps={livechatProps.preChatSurveyPaneProps} selectStartCache={() => selectStartCache(props)} initStartChat={initStartChatRelay} />)}
 
                         {!livechatProps.controlProps?.hideCallingContainer && shouldShowCallingContainer(state) && <CallingContainerStateful voiceVideoCallingSdk={voiceVideoCallingSDK} {...livechatProps.callingContainerProps} />}
 
