@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- [Bug] The widget can refresh a legacy chat when storage quota blocks new keys. A delayed retry no longer replaces a newer legacy entry with the same expiry. (AB#6872689)
 - [Bug] The widget saves the chat context after a reconnect ID refresh on legacy React roots. A delayed session storage retry no longer replaces a newer update or restores a removed chat. (AB#6872689)
 - [Bug] If an initial cache write fails, the widget keeps a newer update from another tab and does not retry a removed chat. (AB#6872689)
 - [Bug] An expired legacy entry no longer hides a saved replacement chat. If the cache changes during chat selection, the widget stops the start attempt instead of opening a second chat. After sign-out, the widget can save the replacement in the existing cache key when quota blocks new keys. (AB#6872689)

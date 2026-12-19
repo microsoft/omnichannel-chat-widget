@@ -4,6 +4,7 @@ import { ChatCacheBusyError, newGuid } from "../../utils";
 import { LogLevel, TelemetryEvent } from "../../telemetry/TelemetryConstants";
 
 import type { IContextDataStore } from "../../interfaces/IContextDataStore";
+import { Md5 } from "md5-typescript";
 import { StorageType } from "../../Constants";
 import { TelemetryHelper } from "../../telemetry/TelemetryHelper";
 import { chatKeys } from "./chatKeys";
@@ -40,6 +41,7 @@ interface ChatSnapshot {
 export interface CheckpointRetry {
     id?: string;
     legacyExpiry?: number;
+    legacyHash?: string;
     hostWriterId?: string;
     sessionWriterId?: string;
     snapshot: ChatSnapshot;
@@ -149,6 +151,9 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
 
 const quotaExceeded = (error: unknown) => error instanceof DOMException && error.name === "QuotaExceededError";
 
+// Legacy writes can share an expiry. Compare the observed entry without broadcasting its contents.
+const legacyHash = (entry?: ChatSnapshot) => entry && !entry.generation ? Md5.init(JSON.stringify(entry)) : undefined;
+
 // Only a reset can shrink to just its discard markers. A replacement needs its full context.
 const saveLegacyChat = (storage: Storage, key: string, data: unknown, expiry: number, discardedIds: Record<string, number>,
     replacement?: { previous: ChatSnapshot; ids: string[] }) => {
@@ -167,12 +172,13 @@ const saveLegacyChat = (storage: Storage, key: string, data: unknown, expiry: nu
         }
         // Revision zero contributes discards but cannot outrank a checkpoint
         // published between this read and the base write, unlike an unversioned entry.
-        const fallback = { revision: 0, discardedIds: mergeDiscards(now, cached, { discardedIds, expiry }) };
+        const discards = mergeDiscards(now, cached, { discardedIds, expiry });
+        const fallback = { revision: 0, discardedIds: Object.keys(discards).length ? discards : undefined };
         const ids = cached.ids ?? (typeof cached.data === "string" ? chatKeys(JSON.parse(cached.data)) : []);
-        if (replacement?.ids.some(id => fallback.discardedIds[id])) {
+        if (replacement?.ids.some(id => discards[id])) {
             return;
         }
-        if (ids.length && !ids.some(id => fallback.discardedIds[id] || replacement?.ids.includes(id))) {
+        if (fallback.discardedIds && ids.length && !ids.some(id => discards[id] || replacement?.ids.includes(id))) {
             storage.setItem(key, JSON.stringify({ ...cached, ...fallback }));
             return;
         }
@@ -210,6 +216,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             let committed = false;
             let suppressRetry = false;
             let pending: CheckpointRetry | undefined;
+            let legacyBase: ChatSnapshot | undefined;
             let sessionExpiry: number | undefined;
             let writer: string | undefined;
             const releaseWriter = () => {
@@ -284,7 +291,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     // A failed base write can retry only into its original slot, never as a newer update.
                     const { snapshot } = chat.retry;
                     if (!storage || !shared || snapshot.generation !== cached?.generation ||
-                        (!snapshot.generation && chat.retry.legacyExpiry !== cached?.expiry) ||
+                        (!snapshot.generation && (chat.retry.legacyExpiry !== cached?.expiry || chat.retry.legacyHash !== legacyHash(cached))) ||
                         snapshot.revision !== revision + 1 || snapshot.expiry < now) {
                         return true;
                     }
@@ -333,8 +340,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 } else if (key) {
                     let generation = cached?.generation;
                     if (shared) {
+                        legacyBase = generation ? undefined : cached;
                         pending = {
-                            legacyExpiry: generation ? undefined : cached?.expiry,
+                            legacyExpiry: legacyBase?.expiry,
                             snapshot: { generation, revision: revision + 1, expiry: snapshot.expiry }
                         };
                     }
@@ -347,7 +355,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         try {
                             storage.setItem(marker, String(snapshot.expiry));
                         } catch (error) {
-                            if (!quotaExceeded(error) || !current || current.generation || !snapshot.discardedIds ||
+                            if (!quotaExceeded(error) || !current || current.generation ||
                                 (!chat.ids.length && !newDiscards.length)) {
                                 throw error;
                             }
@@ -479,6 +487,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                 }
             } catch (error) {
+                if (legacyBase && pending && !pending.id && !suppressRetry) {
+                    pending.legacyHash = legacyHash(legacyBase);
+                }
                 if (sessionExpiry !== undefined) {
                     sessionWriterId ??= newGuid();
                     sessionRetries.set(key, ++sessionRevision);
