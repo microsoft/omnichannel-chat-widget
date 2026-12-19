@@ -2,7 +2,7 @@ import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ChatSDKError, ChatSDKErrorName, OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
-import { ConversationMode, E2VVOptions, LiveWorkItemState, StorageType, WidgetLoadCustomErrorString } from "../../common/Constants";
+import { Constants, ConversationMode, E2VVOptions, LiveWorkItemState, ParticipantType, StorageType, WidgetLoadCustomErrorString } from "../../common/Constants";
 import { BroadcastEvent } from "../../common/telemetry/TelemetryConstants";
 import { FacadeChatSDK } from "../../common/facades/FacadeChatSDK";
 import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
@@ -617,6 +617,72 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.liveChatContext).toEqual(newer.domainStates.liveChatContext);
         expect(read().domainStates.customContext).toEqual({ topic: "new" });
         expect(read().appStates.conversationState).toBe(ConversationState.Active);
+    });
+
+    it.each(["SDK end", "survey", "replacement", "SDK start"])("keeps the post-chat survey when a restore completes late (%s)", async phase => {
+        const widgetId = `post-chat-${phase}`;
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId });
+        Object.assign(props.chatConfig.LiveWSAndLiveChatEngJoin, { msdyn_postconversationsurveyenable: "true" });
+        Object.assign(sdk, {
+            getLiveChatConfig: async () => props.chatConfig,
+            getPostChatSurveyContext: async () => ({})
+        });
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active, canRenderPostChat: "true", participantType: ParticipantType.User });
+        sdk.getChatToken.mockResolvedValue(liveChatContext.chatToken);
+        sdk.getCurrentLiveChatContext.mockResolvedValue(liveChatContext);
+        const adapter = { end: jest.fn() };
+        const starting = phase === "SDK start";
+        let finish!: () => void;
+        if (starting) {
+            sdk.startChat.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+            sdk.createChatAdapter.mockResolvedValue(adapter);
+        } else {
+            sdk.startChat.mockResolvedValueOnce(undefined);
+            sdk.createChatAdapter.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(adapter); }));
+            Object.assign(sdk, { conversation: {} });
+        }
+        const widget = render(<LiveChatWidget {...props} componentOverrides={{ postChatSurveyPane: <div>Survey</div> }} />);
+        await waitFor(() => expect(starting ? sdk.startChat : sdk.createChatAdapter).toHaveBeenCalled());
+        const newer = read();
+        newer.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        const replace = phase === "replacement";
+        let finishEnd!: () => void;
+        sdk.endChat.mockReturnValueOnce(new Promise<void>(resolve => { finishEnd = resolve; }));
+        TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+        jest.useFakeTimers();
+        try {
+            await act(async () => { BroadcastService.postMessage({ eventName: BroadcastEvent.InitiateEndChat }); });
+            expect(sdk.endChat).toHaveBeenCalledTimes(starting ? 0 : 1);
+            if (phase === "SDK end") {
+                await act(async () => { finish(); });
+                expect(sdk.getChatToken).not.toHaveBeenCalled();
+            }
+            await act(async () => { finishEnd(); });
+            await act(async () => { jest.advanceTimersByTime(Constants.PostChatLoadingDurationInMs); });
+            expect(widget.queryByText("Survey")).not.toBeNull();
+            expect(read().domainStates.liveChatContext).toEqual(liveChatContext);
+            if (replace) {
+                act(() => BroadcastService.postMessage({ eventName: key, payload: newer }));
+                expect(read().domainStates.liveChatContext).toEqual(newer.domainStates.liveChatContext);
+            }
+            if (phase !== "SDK end") {
+                await act(async () => { finish(); });
+            }
+            expect(widget.queryByText("Survey")).not.toBeNull();
+            expect(read().appStates.conversationState).toBe(replace ? ConversationState.Active : ConversationState.Postchat);
+            expect(read().domainStates.liveChatContext).toEqual(replace ? newer.domainStates.liveChatContext : liveChatContext);
+            expect(sdk.getChatToken).not.toHaveBeenCalled();
+            expect(sdk.createChatAdapter).toHaveBeenCalledTimes(starting ? 0 : 1);
+            expect(adapter.end).toHaveBeenCalledTimes(starting ? 0 : 1);
+            expect(sdk.endChat).toHaveBeenCalledTimes(1);
+            if (starting) {
+                expect(sdk.endChat).toHaveBeenCalledWith({ isSessionEnded: true });
+            }
+        } finally {
+            jest.useRealTimers();
+            // Close the survey to reset the shared reducer's conversationEndedBy.
+            act(() => BroadcastService.postMessage({ eventName: getWidgetEndChatEventName("org", widgetId, ""), payload: { runtimeId: "another-tab" } }));
+        }
     });
 
     it.each([false, true])("releases a late SDK start after another tab closes the chat (signed out: %s)", async signedOut => {

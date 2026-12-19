@@ -144,6 +144,14 @@ const endChat = async (props: ILiveChatWidgetProps, facadeChatSDK: any, state: I
     skipEndChatSDK?: boolean, skipCloseChat?: boolean, postMessageToOtherTab?: boolean) => {
 
     const endSdkChat = !skipEndChatSDK && !!facadeChatSDK?.getChatSDK()?.conversation;
+    // Post-chat keeps the widget open, but the restore must stop before the first SDK await.
+    const restore = cachedChatRestores.get(facadeChatSDK);
+    if (restore && endSdkChat) {
+        restore.cancelled = "sdkCleanupHandled";
+    } else if (restore && (!skipEndChatSDK || !skipCloseChat)) {
+        restore.cancelled ??= "sdkCleanupPending";
+    }
+
     if (endSdkChat) {
         const inMemoryState = executeReducer(state, { type: LiveChatWidgetActionType.GET_IN_MEMORY_STATE, payload: null });
         let isSessionEnded = inMemoryState?.appStates?.chatDisconnectEventReceived;
@@ -209,14 +217,6 @@ const endChat = async (props: ILiveChatWidgetProps, facadeChatSDK: any, state: I
     }
 
     if (!skipCloseChat) {
-        const restore = cachedChatRestores.get(facadeChatSDK);
-        if (restore) {
-            if (endSdkChat) {
-                restore.cancelled = "sdkCleanupHandled";
-            } else {
-                restore.cancelled ??= "sdkCleanupPending";
-            }
-        }
         try {
             adapter?.end();
             setAdapter(undefined);
