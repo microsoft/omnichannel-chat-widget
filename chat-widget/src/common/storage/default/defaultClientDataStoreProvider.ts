@@ -48,7 +48,7 @@ export interface CheckpointRetry {
 }
 
 // Only the originating tab retries a failed session write. Other tabs get a normal update.
-const sessionRetries = new Map<string, number>();
+const sessionRetries = new Map<string, { revision: number; baseHash?: string }>();
 let sessionWriterId: string | undefined;
 let sessionRevision = 0;
 
@@ -151,8 +151,8 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
 
 const quotaExceeded = (error: unknown) => error instanceof DOMException && error.name === "QuotaExceededError";
 
-// Legacy writes can share an expiry. Compare the observed entry without broadcasting its contents.
-const legacyHash = (entry?: ChatSnapshot) => entry && !entry.generation ? Md5.init(JSON.stringify(entry)) : undefined;
+// Writes can share an expiry. Compare the observed entry without retaining its contents.
+const snapshotHash = (entry?: ChatSnapshot) => entry && Md5.init(JSON.stringify(entry));
 
 // Only a reset can shrink to just its discard markers. A replacement needs its full context.
 const saveLegacyChat = (storage: Storage, key: string, data: unknown, expiry: number, discardedIds: Record<string, number>,
@@ -217,7 +217,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             let suppressRetry = false;
             let pending: CheckpointRetry | undefined;
             let legacyBase: ChatSnapshot | undefined;
-            let sessionExpiry: number | undefined;
+            let sessionWrite: { expiry: number; base?: ChatSnapshot } | undefined;
             let writer: string | undefined;
             const releaseWriter = () => {
                 if (writer) {
@@ -233,14 +233,18 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const echo = hostRetry && hostRetry.hostWriterId === hostWriterId ? hostRetry.snapshot : undefined;
                 const sessionEcho = sessionRetry && sessionRetry.sessionWriterId === sessionWriterId ? sessionRetry.snapshot : undefined;
                 const expiry = echo?.expiry ?? sessionEcho?.expiry ?? chat?.retry?.snapshot.expiry ?? started + ttlInMs;
-                if (sessionEcho && (expiry < started || sessionRetries.get(key) !== sessionEcho.revision)) {
-                    return true;
+                const sessionAttempt = sessionEcho && sessionRetries.get(key);
+                if (sessionEcho) {
+                    if (storageType !== StorageType.sessionStorage || !sessionAttempt || sessionAttempt.revision !== sessionEcho.revision) {
+                        return true;
+                    }
+                    sessionRetries.delete(key);
+                    if (!storage || expiry < started) {
+                        return true;
+                    }
                 }
                 if (echo && (expiry < started || hostSnapshots.get(hostKey)?.revision !== echo.revision)) {
                     return true;
-                }
-                if (storageType === StorageType.sessionStorage && storage && chat && !sessionEcho) {
-                    sessionExpiry = expiry;
                 }
                 const shared = storageType === StorageType.localStorage && !!chat;
                 const id = storage && shared && !chat.retry?.id ? newGuid() : undefined;
@@ -262,10 +266,20 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 // Cleanup that started before the announcement can already own the
                 // expired generation. Select a live one now, but keep the original TTL.
                 const now = writer ? Date.now() : started;
+                // A failed session read cannot establish a safe base for a later retry.
+                suppressRetry = !!(storage && storageType === StorageType.sessionStorage && chat && !sessionEcho);
                 const { keys, generations, cached } = storage && shared ? readSharedChat(storage, key, now) : {
                     keys: [], generations: [],
                     cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
                 };
+                if (suppressRetry) {
+                    sessionWrite = { expiry, base: cached };
+                    suppressRetry = false;
+                }
+                // Native removeItem, clear and setItem bypass the widget's revision counter.
+                if (sessionAttempt && sessionAttempt.baseHash !== snapshotHash(cached)) {
+                    return true;
+                }
                 if (writer && (expiry < now || storage?.getItem(writer) === null)) {
                     return true;
                 }
@@ -291,7 +305,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     // A failed base write can retry only into its original slot, never as a newer update.
                     const { snapshot } = chat.retry;
                     if (!storage || !shared || snapshot.generation !== cached?.generation ||
-                        (!snapshot.generation && (chat.retry.legacyExpiry !== cached?.expiry || chat.retry.legacyHash !== legacyHash(cached))) ||
+                        (!snapshot.generation && (chat.retry.legacyExpiry !== cached?.expiry || chat.retry.legacyHash !== snapshotHash(cached))) ||
                         snapshot.revision !== revision + 1 || snapshot.expiry < now) {
                         return true;
                     }
@@ -488,12 +502,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 }
             } catch (error) {
                 if (legacyBase && pending && !pending.id && !suppressRetry) {
-                    pending.legacyHash = legacyHash(legacyBase);
+                    pending.legacyHash = snapshotHash(legacyBase);
                 }
-                if (sessionExpiry !== undefined) {
+                if (sessionWrite) {
                     sessionWriterId ??= newGuid();
-                    sessionRetries.set(key, ++sessionRevision);
-                    pending = { sessionWriterId, snapshot: { revision: sessionRevision, expiry: sessionExpiry } };
+                    sessionRetries.set(key, { revision: ++sessionRevision, baseHash: snapshotHash(sessionWrite.base) });
+                    pending = { sessionWriterId, snapshot: { revision: sessionRevision, expiry: sessionWrite.expiry } };
                 }
                 TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
                     Event: TelemetryEvent.ClientDataStoreProviderFailed,

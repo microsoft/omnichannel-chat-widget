@@ -203,19 +203,21 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates).toMatchObject({ conversationState: ConversationState.Active, isMinimized: true });
     });
 
-    it.each(["unchanged", "updated", "removed", "expired", "another tab"])("orders a failed session storage retry (%s)", phase => {
+    it.each(["unchanged", "empty", "updated", "removed", "expired", "another tab"])("orders a failed session storage retry (%s)", phase => {
         const now = Date.now();
         const clock = jest.spyOn(Date, "now").mockReturnValue(now);
         const key = `session-retry-${phase}`;
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.sessionStorage);
         const store = defaultClientDataStoreProvider(30, StorageType.sessionStorage);
         const event = (topic: string) => ({ eventName: key, payload: { domainStates: { liveChatContext, customContext: { topic } } } });
-        save(event("initial"));
+        if (phase !== "empty") {
+            save(event("initial"));
+        }
         jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
             throw new DOMException("Quota exceeded", "QuotaExceededError");
         });
         const delayed = save(event("retry"));
-        expect(store.getData(key)).toBe(JSON.stringify(event("initial").payload));
+        expect(store.getData(key)).toBe(phase === "empty" ? undefined : JSON.stringify(event("initial").payload));
         if (phase === "updated") {
             save(event("latest"));
         } else if (phase === "removed") {
@@ -235,6 +237,45 @@ describe("cached chat restore on reload", () => {
             clock.mockReturnValue(now + 30 * 60000 + 1);
             expect(store.getData(key)).toBeNull();
         }
+    });
+
+    it("does not treat an unreadable session entry as an empty slot for a retry", () => {
+        const key = "unreadable-session";
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.sessionStorage);
+        jest.spyOn(Storage.prototype, "getItem").mockImplementationOnce(() => {
+            throw new DOMException("Storage unavailable", "SecurityError");
+        });
+        const delayed = save({ eventName: key, payload: { domainStates: { liveChatContext } } });
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(sessionStorage.getItem(key)).toBeNull();
+    });
+
+    it.each(["removeItem", "clear", "setItem"])("respects native sessionStorage.%s after a failed restore write", operation => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, {
+            widgetId: `native-session-${operation}`, useSessionStorage: true, signedOut: true
+        });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.sessionStorage);
+        const active = read();
+        expect(active.appStates).toMatchObject({ conversationState: ConversationState.Active, isUserAuthenticated: true });
+        active.appStates.isMinimized = true;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        });
+        const delayed = save({ eventName: key, payload: active });
+        expect(delayed.retryCheckpoint).toBeDefined();
+        if (operation === "removeItem") {
+            sessionStorage.removeItem(key);
+        } else if (operation === "clear") {
+            sessionStorage.clear();
+        } else {
+            const newer = read();
+            newer.appStates.isUserAuthenticated = false;
+            const entry = JSON.parse(sessionStorage.getItem(key) ?? "");
+            sessionStorage.setItem(key, JSON.stringify({ ...entry, data: JSON.stringify(newer) }));
+        }
+        const expected = sessionStorage.getItem(key);
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(sessionStorage.getItem(key)).toBe(expected);
     });
 
     it("keeps a pending restore update in session storage and accepts another tab's update", async () => {
