@@ -4,6 +4,7 @@ import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ChatSDKError, ChatSDKErrorName, OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
 import { ConversationMode, E2VVOptions, LiveWorkItemState, StorageType, WidgetLoadCustomErrorString } from "../../common/Constants";
 import { BroadcastEvent } from "../../common/telemetry/TelemetryConstants";
+import { FacadeChatSDK } from "../../common/facades/FacadeChatSDK";
 import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
 import { defaultInternalTelemetryData } from "../../common/telemetry/defaultConfigs/defaultTelemetryInternalData";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
@@ -415,10 +416,12 @@ describe("cached chat restore on reload", () => {
 
     it.each([
         "error", "cross-tab close", "cross-tab close with replacement", "local close", "local close with replacement",
-        "persistent SDK end", "persistent SDK end with replacement"
+        "persistent SDK end", "persistent SDK end with replacement",
+        "persistent local close", "persistent local close with replacement"
     ])("rejects delayed chat IDs after unbatched legacy %s", async phase => {
         const widgetId = `legacy-${phase}`;
         const persistent = phase.startsWith("persistent");
+        const localOnly = phase.startsWith("persistent local close");
         const { sdk, props, key, read } = setup(false, ConversationState.Active, persistent ? undefined : liveChatContext, {
             widgetId, popoutReconnectId: "previous"
         });
@@ -447,8 +450,9 @@ describe("cached chat restore on reload", () => {
         replay.domainStates.liveChatContext = undefined;
         replay.domainStates.chatToken = undefined;
         TelemetryManager.InternalTelemetryData = { ...defaultInternalTelemetryData, lcwRuntimeId: "test" };
+        const destroy = jest.spyOn(FacadeChatSDK.prototype, "destroy");
         let finishClose: (() => void) | undefined;
-        if (phase.startsWith("local") || persistent) {
+        if (phase.startsWith("local") || phase.startsWith("persistent SDK end")) {
             Object.assign(sdk, { conversation: {} });
             sdk.endChat.mockReturnValueOnce(new Promise<void>(resolve => { finishClose = resolve; }));
             await act(async () => { BroadcastService.postMessage({ eventName: BroadcastEvent.InitiateEndChat }); });
@@ -468,11 +472,18 @@ describe("cached chat restore on reload", () => {
             await Promise.resolve();
             if (finishClose) {
                 finishClose();
+            } else if (localOnly) {
+                BroadcastService.postMessage({ eventName: BroadcastEvent.InitiateEndChat });
             } else {
                 const eventName = phase === "error" ? BroadcastEvent.RaiseErrorEvent : getWidgetEndChatEventName("org", widgetId, "");
                 BroadcastService.postMessage({ eventName, payload: { runtimeId: "another-tab" } });
             }
         });
+        if (persistent) {
+            expect(sdk.endChat).toHaveBeenCalledTimes(localOnly ? 0 : 1);
+            expect(destroy.mock.instances.some((facade: unknown) =>
+                facade instanceof FacadeChatSDK && facade.getChatSDK() === sdk && !facade.isTokenSet())).toBe(true);
+        }
         expect(read().domainStates.liveChatContext).toEqual(replacement);
         expect(read().appStates.reconnectId).toBeUndefined();
         for (const payload of updates) {
