@@ -1065,6 +1065,60 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.customContext).toEqual({ topic: phase === "unchanged" ? "retry" : "newer" });
     });
 
+    it.each(["empty", "expired"].flatMap(slot =>
+        ["refresh", "base only", "remove", "replace", "remove before retry"].map(action => ({ slot, action }))
+    ))("keeps a second tab's update across a failed base write ($slot, $action)", ({ slot, action }) => {
+        const key = `adopted-${slot}-${action}`;
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const store = defaultClientDataStoreProvider(30);
+        const original = { domainStates: { liveChatContext }, appStates: { conversationState: ConversationState.Active } };
+        const refresh = { ...original, appStates: { ...original.appStates, isMinimized: true } };
+        const replacement = { ...original, domainStates: { liveChatContext: { requestId: "replacement" } } };
+        const now = Date.now();
+        const clock = jest.spyOn(Date, "now").mockReturnValue(now - 31 * 60000);
+        if (slot === "expired") {
+            save({ eventName: key, payload: original });
+        }
+        clock.mockReturnValue(now);
+        const write = Storage.prototype.setItem;
+        let beforeRollback: unknown;
+        const spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (name !== key) {
+                return write.call(this, name, value);
+            }
+            spy.mockImplementation(function (this: Storage, slotName, data) {
+                if (action === "base only" && slotName.startsWith(`${key}:checkpoint:`)) {
+                    throw new DOMException("Quota exceeded", "QuotaExceededError");
+                }
+                write.call(this, slotName, data);
+            });
+            clock.mockReturnValue(now + 60000);
+            other({ eventName: key, payload: refresh });
+            beforeRollback = store.getData(key);
+            if (action === "remove") {
+                store.removeData(key);
+            } else if (action === "replace") {
+                other({ eventName: key, payload: replacement });
+            }
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        });
+        const delayed = save({ eventName: key, payload: original });
+        expect(beforeRollback).toBe(JSON.stringify(refresh));
+        const expected = action === "remove" ? undefined : action === "replace" ? replacement : refresh;
+        expect(store.getData(key) ?? undefined).toBe(JSON.stringify(expected));
+        if (action === "remove before retry") {
+            store.removeData(key);
+        }
+        BroadcastService.getAnyMessage().next(delayed);
+        const afterRetry = action === "remove before retry" ? undefined : expected;
+        expect(store.getData(key) ?? undefined).toBe(JSON.stringify(afterRetry));
+        clock.mockReturnValue(now + 31 * 60000);
+        expect(store.getData(key) ?? undefined).toBe(JSON.stringify(afterRetry));
+        clock.mockReturnValue(now + 31 * 60000 + 1);
+        expect(store.getData(key)).toBeFalsy();
+    });
+
     it.each(["generation", "base"])("retries a failed %s write when the broadcast reaches storage", phase => {
         const key = "quota-restore";
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);

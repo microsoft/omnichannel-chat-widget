@@ -201,6 +201,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             const hostRetry = update?.retry?.hostWriterId ? update.retry : undefined;
             const chat = update && hostRetry ? { ...update, retry: undefined } : update;
             let committed = false;
+            let suppressRetry = false;
             let pending: CheckpointRetry | undefined;
             let writer: string | undefined;
             const releaseWriter = () => {
@@ -406,11 +407,22 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     try {
                         storage.setItem(key, strItem);
                     } catch (error) {
-                        if (checkpointSaved) {
-                            storage.removeItem(checkpoint);
-                        }
                         if (shared && generation && generation !== cached?.generation) {
-                            storage.removeItem(generationKey(key, generation));
+                            const marker = generationKey(key, generation);
+                            if (checkpointSaved) {
+                                // Withdraw our only public copy before checking for another writer.
+                                // A removed or adopted generation must not retry into an empty slot.
+                                suppressRetry = true;
+                                storage.removeItem(checkpoint);
+                                const remaining = readCheckpoints(storage, key);
+                                if (!remaining.generations.includes(marker) || remaining.base?.generation === generation ||
+                                    remaining.snapshots.some(snapshot => snapshot?.generation === generation) ||
+                                    remaining.generations.some(name => name.startsWith(writerPrefix(key)) || name.startsWith(`${marker}:renewal:`))) {
+                                    throw error;
+                                }
+                                suppressRetry = remaining.base?.generation !== cached?.generation || remaining.keys.some(name => !keys.includes(name));
+                            }
+                            storage.removeItem(marker);
                         }
                         throw error;
                     } finally {
@@ -454,7 +466,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             } finally {
                 releaseWriter();
             }
-            return pending ?? committed;
+            return suppressRetry || (pending ?? committed);
         },
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         getData: (key: any) => {
