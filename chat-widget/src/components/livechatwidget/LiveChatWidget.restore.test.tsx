@@ -142,6 +142,33 @@ describe("cached chat restore on reload", () => {
         expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ reconnectId: "current" }));
     });
 
+    it.each([
+        { legacyRoot: false, replace: false }, { legacyRoot: true, replace: false }, { legacyRoot: true, replace: true }
+    ])("keeps the latest chat after a reconnect-only ID refresh (%j)", async ({ legacyRoot, replace }) => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, undefined, {
+            widgetId: `refresh-id-${legacyRoot}-${replace}`, popoutReconnectId: "previous", autoReconnect: true
+        });
+        let finish!: () => void;
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.getChatReconnectContext.mockResolvedValue({ reconnectId: "current" });
+        sdk.startChat.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+        sdk.createChatAdapter.mockResolvedValue({});
+        sdk.getChatToken.mockResolvedValue(liveChatContext.chatToken);
+        sdk.getCurrentLiveChatContext.mockResolvedValue(liveChatContext);
+        await act(async () => { render(<LiveChatWidget {...props} />, { legacyRoot }); });
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ reconnectId: "current" }));
+        expect(read().appStates.reconnectId).toBe("current");
+        const replacement = read();
+        if (replace) {
+            replacement.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+            registerBroadcastServiceForStorage(key, 30, StorageType.localStorage)({ eventName: key, payload: replacement });
+        }
+        await act(async () => { finish(); });
+        expect(sdk.getCurrentLiveChatContext).toHaveBeenCalled();
+        expect(read().domainStates.liveChatContext).toEqual(replace ? replacement.domainStates.liveChatContext : liveChatContext);
+        expect(read().appStates.reconnectId).toBe("current");
+    });
+
     it("rejects both reconnect IDs after sign-out during a reconnect-only restore", async () => {
         const { sdk, props, key, read, post } = setup(false, ConversationState.Active, undefined, {
             popoutReconnectId: "previous", autoReconnect: true, signedOut: true
@@ -173,6 +200,40 @@ describe("cached chat restore on reload", () => {
         });
         expect(read().domainStates.customContext).toEqual(customContext);
         expect(read().appStates).toMatchObject({ conversationState: ConversationState.Active, isMinimized: true });
+    });
+
+    it.each(["unchanged", "updated", "removed", "expired", "another tab"])("orders a failed session storage retry (%s)", phase => {
+        const now = Date.now();
+        const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+        const key = `session-retry-${phase}`;
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.sessionStorage);
+        const store = defaultClientDataStoreProvider(30, StorageType.sessionStorage);
+        const event = (topic: string) => ({ eventName: key, payload: { domainStates: { liveChatContext, customContext: { topic } } } });
+        save(event("initial"));
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+        });
+        const delayed = save(event("retry"));
+        expect(store.getData(key)).toBe(JSON.stringify(event("initial").payload));
+        if (phase === "updated") {
+            save(event("latest"));
+        } else if (phase === "removed") {
+            store.removeData(key);
+        } else if (phase === "expired") {
+            clock.mockReturnValue(now + 30 * 60000 + 1);
+        } else if (phase === "another tab" && delayed.retryCheckpoint) {
+            delayed.retryCheckpoint.sessionWriterId = "other-tab";
+            store.removeData(key);
+        } else {
+            clock.mockReturnValue(now + 60000);
+        }
+        BroadcastService.getAnyMessage().next(delayed);
+        const expected = phase === "removed" || phase === "expired" ? undefined : event(phase === "updated" ? "latest" : "retry").payload;
+        expect(store.getData(key) ?? undefined).toBe(JSON.stringify(expected));
+        if (phase === "unchanged") {
+            clock.mockReturnValue(now + 30 * 60000 + 1);
+            expect(store.getData(key)).toBeNull();
+        }
     });
 
     it("keeps a pending restore update in session storage and accepts another tab's update", async () => {

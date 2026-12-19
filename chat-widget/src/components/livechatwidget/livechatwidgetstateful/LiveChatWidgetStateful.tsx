@@ -814,8 +814,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             ...state,
             appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
         };
-        // Success and failure effects can run after the restore record is gone.
-        const previous = saved ?? lastPublishedChat.current;
+        // A reconnect can publish a new ID, then a token, before the SDK returns the context.
+        const previous = lastPublishedChat.current ?? saved;
         const previousChatId = previous && !props.contextDataStore && !props.useSessionStorage &&
             (payload.appStates.conversationState === ConversationState.Active ||
                 (payload.appStates.startChatFailed && payload.domainStates.liveChatContext)) && chatKeys(previous)[0];

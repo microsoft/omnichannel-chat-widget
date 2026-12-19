@@ -41,8 +41,14 @@ export interface CheckpointRetry {
     id?: string;
     legacyExpiry?: number;
     hostWriterId?: string;
+    sessionWriterId?: string;
     snapshot: ChatSnapshot;
 }
+
+// Only the originating tab retries a failed session write. Other tabs get a normal update.
+const sessionRetries = new Map<string, number>();
+let sessionWriterId: string | undefined;
+let sessionRevision = 0;
 
 // A host post is not a confirmed write. Keep only the ordering metadata for its broadcast retry.
 const hostSnapshots = new Map<string, ChatSnapshot>();
@@ -199,10 +205,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
     const dataStoreProvider: DefaultClientDataStore = {
         setData: (key, data, update) => {
             const hostRetry = update?.retry?.hostWriterId ? update.retry : undefined;
-            const chat = update && hostRetry ? { ...update, retry: undefined } : update;
+            const sessionRetry = update?.retry?.sessionWriterId ? update.retry : undefined;
+            const chat = update && (hostRetry || sessionRetry) ? { ...update, retry: undefined } : update;
             let committed = false;
             let suppressRetry = false;
             let pending: CheckpointRetry | undefined;
+            let sessionExpiry: number | undefined;
             let writer: string | undefined;
             const releaseWriter = () => {
                 if (writer) {
@@ -216,9 +224,16 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const started = Date.now();
                 // Only the originating tab can compare its host posts. Other tabs receive a normal update.
                 const echo = hostRetry && hostRetry.hostWriterId === hostWriterId ? hostRetry.snapshot : undefined;
-                const expiry = echo?.expiry ?? chat?.retry?.snapshot.expiry ?? started + ttlInMs;
+                const sessionEcho = sessionRetry && sessionRetry.sessionWriterId === sessionWriterId ? sessionRetry.snapshot : undefined;
+                const expiry = echo?.expiry ?? sessionEcho?.expiry ?? chat?.retry?.snapshot.expiry ?? started + ttlInMs;
+                if (sessionEcho && (expiry < started || sessionRetries.get(key) !== sessionEcho.revision)) {
+                    return true;
+                }
                 if (echo && (expiry < started || hostSnapshots.get(hostKey)?.revision !== echo.revision)) {
                     return true;
+                }
+                if (storageType === StorageType.sessionStorage && storage && chat && !sessionEcho) {
+                    sessionExpiry = expiry;
                 }
                 const shared = storageType === StorageType.localStorage && !!chat;
                 const id = storage && shared && !chat.retry?.id ? newGuid() : undefined;
@@ -305,6 +320,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         parent.postMessage({ key, data, type }, "*");
                     }
                     if (chat) {
+                        if (storageType === StorageType.sessionStorage) {
+                            sessionRetries.delete(key);
+                        }
                         const revision = delayedReset ? current.revision : ++hostRevision;
                         hostSnapshots.set(hostKey, { ...snapshot, revision });
                         if (!delayedReset) {
@@ -431,6 +449,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         }
                     }
                     committed = true;
+                    if (storageType === StorageType.sessionStorage) {
+                        sessionRetries.delete(key);
+                    }
                     hostSnapshots.delete(hostKey);
                     if (shared && !checkpointSaved) {
                         // Cleanup can retire A while B is about to publish. Retry B only
@@ -458,6 +479,11 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     }
                 }
             } catch (error) {
+                if (sessionExpiry !== undefined) {
+                    sessionWriterId ??= newGuid();
+                    sessionRetries.set(key, ++sessionRevision);
+                    pending = { sessionWriterId, snapshot: { revision: sessionRevision, expiry: sessionExpiry } };
+                }
                 TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
                     Event: TelemetryEvent.ClientDataStoreProviderFailed,
                     ExceptionDetails: error,
@@ -505,6 +531,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         removeData: (key: any) => {
             hostSnapshots.delete(`${storageType}:${key}`);
+            if (storageType === StorageType.sessionStorage) {
+                sessionRetries.delete(key);
+            }
             if (isCookieAllowed()) {
                 if (key) {
                     if (storageType === StorageType.localStorage) {
