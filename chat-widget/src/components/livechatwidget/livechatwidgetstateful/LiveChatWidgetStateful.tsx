@@ -6,7 +6,7 @@ import { IStackStyles, Stack } from "@fluentui/react";
 import React, { Dispatch, useEffect, useRef, useState } from "react";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { chatSDKStateCleanUp, endChat, endChatStateCleanUp, prepareEndChat } from "../common/endChat";
-import { checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
+import { applyAuthTransition, checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
 import {
     createTimer,
     getBroadcastChannelName,
@@ -63,12 +63,14 @@ import { IScrollBarProps } from "../interfaces/IScrollBarProps";
 import { ITimer } from "../../../common/interfaces/ITimer";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import LoadingPaneStateful from "../../loadingpanestateful/LoadingPaneStateful";
+import type OmnichannelMessage from "@microsoft/omnichannel-chat-sdk/lib/core/messaging/OmnichannelMessage";
 import OutOfOfficeHoursPaneStateful from "../../ooohpanestateful/OOOHPaneStateful";
 import PostChatLoadingPaneStateful from "../../postchatloadingpanestateful/PostChatLoadingPaneStateful";
 import PostChatSurveyPaneStateful from "../../postchatsurveypanestateful/PostChatSurveyPaneStateful";
 import PreChatSurveyPaneStateful from "../../prechatsurveypanestateful/PreChatSurveyPaneStateful";
 import ProactiveChatPaneStateful from "../../proactivechatpanestateful/ProactiveChatPaneStateful";
 import ReconnectChatPaneStateful from "../../reconnectchatpanestateful/ReconnectChatPaneStateful";
+import { ResourceType } from "@microsoft/omnichannel-chat-sdk/lib/core/messaging/OmnichannelMessage";
 import StartChatErrorPaneStateful from "../../startchaterrorpanestateful/StartChatErrorPaneStateful";
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
@@ -96,6 +98,7 @@ import useFacadeSDKStore from "../../../hooks/useFacadeChatSDKStore";
 import { getPostChatContext, initiatePostChat } from "../common/renderSurveyHelpers";
 import PostChatContext from "@microsoft/omnichannel-chat-sdk/lib/core/PostChatContext";
 import { logRecoveryEligibilityTelemetry } from "../common/recoveryEligibilityTelemetry";
+import { isCachedChatRestorable } from "../common/isCachedChatRestorable";
 import { minimizePersistentChatOnClose } from "../common/persistentChatClose";
 
 let uiTimer : ITimer;
@@ -156,8 +159,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         if (!isUndefinedOrEmpty(state.appStates?.reconnectId)) {
             activeCachedChatExist = true;
             optionalParams = { reconnectId: state?.appStates?.reconnectId };
-        } else if (!isUndefinedOrEmpty(state?.domainStates?.liveChatContext) &&
-            state?.appStates?.conversationState === ConversationState.Active) {
+        } else if (isCachedChatRestorable(state)) {
             activeCachedChatExist = true;
             optionalParams = { liveChatContext: state?.domainStates?.liveChatContext };
         } else {
@@ -230,7 +232,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
 
     useEffect(() => {
         dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILING, payload: false });
-        dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+        // Every render updates shared storage, including the render before the lookup finishes.
+        if (state.domainStates.startChatFailureType !== StartChatFailureType.ConversationDetailsRetrievalFailure || !isCachedChatRestorable(state)) {
+            dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+        }
         state.domainStates.confirmationPaneConfirmedOptionClicked = false;
         state.domainStates.confirmationState = ConfirmationState.NotSet;
         setupClientDataStore();
@@ -271,7 +276,8 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             //handle OOH pane
             // Only set OutOfOffice state for new conversations, allow existing Active/InActive conversations to continue
             if (state.appStates.outsideOperatingHours === true && 
-                state.appStates.conversationState !== ConversationState.Active) {
+                state.appStates.conversationState !== ConversationState.Active &&
+                !isCachedChatRestorable(state)) {
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.OutOfOffice });
                 BroadcastService.postMessage({
                     eventName: BroadcastEvent.OnWidgetError,
@@ -387,7 +393,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         // Start chat from SDK Event
         BroadcastService.getMessageByEventName(BroadcastEvent.StartChat).subscribe((msg: ICustomEvent) => {  
             // If chat is out of operating hours chat widget sets the conversation state to OutOfOffice.
-            if (state.appStates.outsideOperatingHours && state.appStates.conversationState !== ConversationState.Active) {
+            if (state.appStates.outsideOperatingHours && state.appStates.conversationState !== ConversationState.Active && !isCachedChatRestorable(state)) {
                 dispatch({ type: LiveChatWidgetActionType.SET_MINIMIZED, payload: false });
                 dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.OutOfOffice });
                 return;
@@ -602,7 +608,11 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     useEffect(() => {
         // On new message
         if (state.appStates.conversationState === ConversationState.Active) {
-            facadeChatSDK?.onNewMessage(() => {
+            facadeChatSDK?.onNewMessage((message: OmnichannelMessage) => {
+                if (message?.resourceType === ResourceType.MessageUpdate) {
+                    return;
+                }
+
                 // Track the message count
                 currentMessageCountRef.current++;
                 dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: currentMessageCountRef.current + 1 });
@@ -797,7 +807,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             .subscribe((msg) => {
                 if (msg?.payload?.isAuthenticated) {
                     // Only store boolean flag, NOT the token - token is managed by FacadeChatSDK
-                    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: true });
+                    applyAuthTransition(facadeChatSDK, dispatch, msg.payload.requestId, true);
                 }
             });
 
@@ -807,7 +817,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         const authResetSub = BroadcastService.getMessageByEventName(BroadcastEvent.MidConversationAuthReset)
             .subscribe((msg) => {
                 if (msg?.payload?.isAuthenticated === false) {
-                    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+                    applyAuthTransition(facadeChatSDK, dispatch, msg.payload.requestId, false);
                 }
             });
 
@@ -815,7 +825,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             authSucceededSub.unsubscribe();
             authResetSub.unsubscribe();
         };
-    }, [dispatch]);
+    }, [dispatch, facadeChatSDK]);
 
     // if props state gets updates we need to update the renderingMiddlewareProps in the state
     useEffect(() => {

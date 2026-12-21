@@ -507,6 +507,7 @@ export class FacadeChatSDK {
                             : BroadcastEvent.MidConversationAuthReset,
                         payload: {
                             isAuthenticated: isAuthenticatedAfterStart,
+                            requestId: optionalParams.liveChatContext?.requestId,
                             isStartChatComplete: true,
                             isReconnect
                         }
