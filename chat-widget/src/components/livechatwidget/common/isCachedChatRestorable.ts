@@ -31,9 +31,6 @@ export const isCachedChatRestorable = (state: ILiveChatWidgetContext): boolean =
 export const preserveLookupRetry = (dispatch: Dispatch<ILiveChatWidgetAction>, persistedState?: ILiveChatWidgetContext) => {
     if (persistedState?.domainStates?.liveChatContext) {
         dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: persistedState.domainStates.liveChatContext });
-        if (persistedState.appStates?.isUserAuthenticated === true) {
-            dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: true });
-        }
     }
     dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.ConversationDetailsRetrievalFailure });
 };

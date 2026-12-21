@@ -76,25 +76,35 @@ describe("saved chat restore errors", () => {
         expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LiveChatWidgetActionType.SET_WIDGET_STATE }));
     });
 
-    it("keeps the other tab's authentication flag for a retry after a failed lookup", async () => {
+    it.each([false, true])("keeps the saved authentication flag (%s) over conflicting tab state after a failed lookup", async cachedAuth => {
         const { facade, props } = createFacade();
         const start = jest.spyOn(facade, "startChat").mockRejectedValue(new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503));
-        const authenticated = { ...saved, appStates: { ...saved.appStates, isUserAuthenticated: true } };
+        const cached = { ...saved, appStates: { ...saved.appStates, isUserAuthenticated: cachedAuth } };
+        const liveChatConfig = {
+            ...chatConfig,
+            LiveChatConfigAuthSettings: { msdyn_javascriptclientfunction: "getAuthToken" },
+            LiveWSAndLiveChatEngJoin: { msdyn_authenticatedsigninoptional: "true" }
+        };
         let local: ILiveChatWidgetContext = {
             ...saved,
-            appStates: { ...saved.appStates, isUserAuthenticated: false },
-            domainStates: {
-                ...saved.domainStates,
-                liveChatContext: undefined,
-                liveChatConfig: { ...chatConfig, LiveWSAndLiveChatEngJoin: { msdyn_authenticatedsigninoptional: "true" } }
-            }
+            appStates: { ...saved.appStates, isUserAuthenticated: !cachedAuth },
+            domainStates: { ...saved.domainStates, liveChatContext: undefined, liveChatConfig }
         };
         const reducer = createReducer();
-        await initStartChat(facade, action => { local = reducer(local, action); }, jest.fn(), local, props, { liveChatContext }, authenticated);
-        expect(start).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext, wasAuthenticated: true }));
+        await initStartChat(facade, action => { local = reducer(local, action); }, jest.fn(), local, props, { liveChatContext }, cached);
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext, wasAuthenticated: cachedAuth }));
 
-        await initStartChat(facade, jest.fn(), jest.fn(), local, props, { liveChatContext: local.domainStates.liveChatContext });
-        expect(start).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext, wasAuthenticated: true }));
+        const retry = new FacadeChatSDK({
+            chatSDK: props.chatSDK,
+            chatConfig: liveChatConfig,
+            isAuthenticated: true,
+            isSDKMocked: false,
+            getAuthToken: async () => null
+        }, false);
+        const sdkStart = jest.spyOn(props.chatSDK, "startChat").mockRejectedValue(new ChatSDKError(ChatSDKErrorName.ConversationInitializationFailure));
+        await initStartChat(retry, jest.fn(), jest.fn(), local, props, { liveChatContext: local.domainStates.liveChatContext });
+        expect(sdkStart.mock.calls[0][0]?.liveChatContext).toEqual(cachedAuth ? undefined : liveChatContext);
+        expect(sdkStart.mock.calls[0][0]?.wasAuthenticated).toBe(cachedAuth);
     });
 
     it.each([

@@ -27,8 +27,11 @@ const isAuthenticationError = (errorMessage: string): boolean => {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any, isStartChatSuccessful: boolean, persistedState?: ILiveChatWidgetContext, retryingLookup = false): ConversationState | undefined => {
-    if (retryingLookup && !(ex instanceof ChatSDKError && ex.message === ChatSDKErrorName.ConversationDetailsRetrievalFailure)) {
-        dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+    if ((retryingLookup || persistedState?.domainStates.liveChatContext) &&
+        !(ex instanceof ChatSDKError && ex.message === ChatSDKErrorName.ConversationDetailsRetrievalFailure)) {
+        if (retryingLookup) {
+            dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+        }
         dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
     }
     if (!ex) {

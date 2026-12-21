@@ -1,4 +1,5 @@
 import { BroadcastEvent, ConversationStage, LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
+import { ChatSDKError, ChatSDKErrorName } from "@microsoft/omnichannel-chat-sdk";
 import { Constants, ConversationEndEntity, LiveWorkItemState, WidgetLoadTelemetryMessage } from "../../../common/Constants";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
@@ -29,9 +30,15 @@ import { setPostChatContextAndLoadSurvey } from "./setPostChatContextAndLoadSurv
 import { shouldSetPreChatIfPersistentChat } from "./persistentChatHelper";
 import { updateTelemetryData } from "./updateSessionDataForTelemetry";
 
+interface IRestoreAuth {
+    requestId: string;
+    sessionId?: string | null;
+    authenticated?: boolean;
+}
+
 interface IStartChatGuard {
     inFlight: boolean;
-    restoreAuth?: { requestId: string; sessionId?: string | null; authenticated?: boolean };
+    restoreAuth?: IRestoreAuth;
 }
 
 /**
@@ -58,6 +65,20 @@ interface IStartChatGuard {
  */
 const prepareStartChatGuards = new WeakMap<object, IStartChatGuard>();
 const initStartChatGuards = new WeakMap<object, IStartChatGuard>();
+
+const isOngoingChat = ({ conversationEndedBy, chatDisconnectEventReceived }: ILiveChatWidgetContext["appStates"]) =>
+    !chatDisconnectEventReceived && (!conversationEndedBy || conversationEndedBy === ConversationEndEntity.NotSet);
+
+const restoredAuthentication = (facade: FacadeChatSDK, saved: ILiveChatWidgetContext, restore: IRestoreAuth, chatToken: IChatToken) => {
+    const sdk = facade.getChatSDK();
+    const context = saved.domainStates.liveChatContext;
+    const sameChat = !!restore.requestId && sdk.requestId === restore.requestId && context?.requestId === restore.requestId &&
+        (!context.sessionId || context.sessionId === sdk.sessionId) &&
+        (!chatToken?.requestId || chatToken.requestId === restore.requestId) &&
+        (!context.chatToken?.chatId || context.chatToken.chatId === chatToken?.chatId) &&
+        restore.sessionId === sdk.sessionId && isOngoingChat(saved.appStates);
+    return sameChat && (restore.authenticated ?? saved.appStates.isUserAuthenticated);
+};
 
 // The broadcast can arrive before the adapter is ready. Only a delivered event for
 // this restore can override the snapshot, never a flag left in the local widget.
@@ -299,6 +320,17 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     }
 
     try {
+        const midAuthEnabled = isMidAuthEnabled(state?.domainStates?.liveChatConfig);
+        if (persistedState && params?.liveChatContext) {
+            if (midAuthEnabled) {
+                guard.restoreAuth = { requestId: params.liveChatContext.requestId };
+            }
+            // Seed once, before a broadcast can supersede the saved flag. Never replay it on failure.
+            dispatch({
+                type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED,
+                payload: isOngoingChat(persistedState.appStates) && persistedState.appStates.isUserAuthenticated === true
+            });
+        }
         if (retryingLookup && persistedState) {
             preserveLookupRetry(dispatch, persistedState);
         } else if (!retryingLookup && state?.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure) {
@@ -342,12 +374,8 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             // MID-AUTH: Add wasAuthenticated flag for reconnect scenarios
             // Tells FacadeChatSDK whether the previous session was authenticated
             // Used to detect auth transitions (Auth->Unauth) and decide whether to call authenticateChat
-            const midAuthEnabled = isMidAuthEnabled(state?.domainStates?.liveChatConfig);
             if (midAuthEnabled) {
                 startChatOptionalParams.wasAuthenticated = (persistedState ?? state)?.appStates?.isUserAuthenticated === true;
-                if (persistedState && startChatOptionalParams.liveChatContext) {
-                    guard.restoreAuth = { requestId: startChatOptionalParams.liveChatContext.requestId };
-                }
             }
 
             // startTime is used to determine if a message is history or new, better to be set before creating the adapter to get bandwidth
@@ -412,16 +440,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             } : persistedState;
             const restore = guard.restoreAuth;
             if (restore) {
-                const sdk = facadeChatSDK.getChatSDK();
-                const context = persistedState.domainStates.liveChatContext;
-                const { conversationEndedBy, chatDisconnectEventReceived } = persistedState.appStates;
-                const sameChat = !!restore.requestId && sdk.requestId === restore.requestId && context?.requestId === restore.requestId &&
-                    (!context.sessionId || context.sessionId === sdk.sessionId) &&
-                    (!chatToken?.requestId || chatToken.requestId === restore.requestId) &&
-                    (!context.chatToken?.chatId || context.chatToken.chatId === chatToken?.chatId) &&
-                    restore.sessionId === sdk.sessionId &&
-                    !chatDisconnectEventReceived && (!conversationEndedBy || conversationEndedBy === ConversationEndEntity.NotSet);
-                const isUserAuthenticated = sameChat && (restore.authenticated ?? persistedState.appStates.isUserAuthenticated);
+                const isUserAuthenticated = restoredAuthentication(facadeChatSDK, persistedState, restore, chatToken);
                 restoredState = { ...restoredState, appStates: { ...restoredState.appStates, isUserAuthenticated } };
             }
             dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: restoredState });
@@ -447,6 +466,25 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         updateTelemetryData(facadeChatSDK, dispatch);
         return ConversationState.Active;
     } catch (ex) {
+        const restore = guard.restoreAuth;
+        if (restore && persistedState && restore.authenticated !== undefined &&
+            ex instanceof ChatSDKError && ex.message === ChatSDKErrorName.ConversationDetailsRetrievalFailure) {
+            // The SDK adopts the saved request and token before the lookup, even when the lookup fails.
+            const sdk = facadeChatSDK.getChatSDK();
+            if (restore.sessionId === undefined) {
+                restore.sessionId = sdk.sessionId;
+            }
+            const token = await sdk.getChatToken(true).catch(() => {
+                TelemetryHelper.logSDKEvent(LogLevel.WARN, {
+                    Event: TelemetryEvent.StartChatMethodException,
+                    Description: "Cannot verify the saved chat after the lookup failed. The cached chat token is unavailable."
+                });
+            });
+            dispatch({
+                type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED,
+                payload: !!token && restoredAuthentication(facadeChatSDK, persistedState, restore, token)
+            });
+        }
         return handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful, persistedState, retryingLookup);
     } finally {
         guard.restoreAuth = undefined;

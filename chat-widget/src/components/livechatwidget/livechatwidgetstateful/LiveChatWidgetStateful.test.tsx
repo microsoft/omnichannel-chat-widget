@@ -123,6 +123,7 @@ async function beginAuthRestore(conversationState: ConversationState, options: {
     signedOut?: boolean;
     ended?: boolean;
     duringLookup?: boolean[];
+    failLookup?: "same" | "replaced" | "unavailable";
 } = {}) {
     const { cachedAuth = false, localAuth = false, signedOut = false, ended = false, duringLookup = [] } = options;
     const chatConfig = {
@@ -171,9 +172,17 @@ async function beginAuthRestore(conversationState: ConversationState, options: {
         const context = params?.liveChatContext ?? freshContext;
         chatSDK.requestId = context.requestId;
         chatSDK.sessionId = context.sessionId ?? null;
+        if (options.failLookup) {
+            throw new ChatSDKError(ChatSDKErrorName.ConversationDetailsRetrievalFailure, 503);
+        }
     });
     const authenticate = jest.spyOn(chatSDK, "authenticateChat").mockResolvedValue(undefined);
     const getToken = jest.spyOn(chatSDK, "getChatToken").mockResolvedValue(signedOut ? freshContext.chatToken : liveChatContext.chatToken);
+    if (options.failLookup === "replaced") {
+        getToken.mockResolvedValue(freshContext.chatToken);
+    } else if (options.failLookup === "unavailable") {
+        getToken.mockRejectedValue(new ChatSDKError(ChatSDKErrorName.UninitializedChatSDK));
+    }
     jest.spyOn(chatSDK, "getCurrentLiveChatContext").mockResolvedValue(freshContext);
     jest.spyOn(chatSDK, "getLiveChatConfig").mockResolvedValue(chatConfig);
     jest.spyOn(chatSDK, "onNewMessage").mockResolvedValue(undefined);
@@ -205,7 +214,13 @@ async function beginAuthRestore(conversationState: ConversationState, options: {
         duringLookup.forEach(value => transition(value));
         finishLookup();
     }
-    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    if (options.failLookup) {
+        await waitFor(() => expect(latest.appStates.conversationState).toBe(ConversationState.Error));
+        expect(getStateFromCache(cacheId).domainStates.liveChatContext).toEqual(liveChatContext);
+        expect(create).not.toHaveBeenCalled();
+    } else {
+        await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    }
     expect(start.mock.calls[0][0]?.liveChatContext).toEqual(signedOut ? undefined : liveChatContext);
     expect(start.mock.calls[0][0]?.wasAuthenticated).toBe(cachedAuth);
     const expectAuth = (expected: boolean) => {
@@ -254,6 +269,25 @@ it.each([false, true])("keeps the latest same-chat transition during token looku
     restore.expectAuth(authenticated);
 });
 
+it.each([ConversationState.Active, ConversationState.Error].flatMap(conversationState =>
+    [false, true].map(authenticated => ({ conversationState, authenticated }))
+))("keeps the latest event after a failed lookup from $conversationState (authenticated: $authenticated)", async ({ conversationState, authenticated }) => {
+    const restore = await beginAuthRestore(conversationState, {
+        cachedAuth: !authenticated, localAuth: !authenticated, duringLookup: [!authenticated, authenticated], failLookup: "same"
+    });
+    restore.expectAuth(authenticated);
+});
+
+it.each(["replaced", "unavailable"] as const)("keeps the retry without a pending sign-in if the chat token is %s", async failLookup => {
+    const restore = await beginAuthRestore(ConversationState.Active, { duringLookup: [true], failLookup });
+    restore.expectAuth(false);
+});
+
+it("ignores a pending sign-in for an ended chat after a failed lookup", async () => {
+    const restore = await beginAuthRestore(ConversationState.Loading, { ended: true, duringLookup: [true], failLookup: "same" });
+    restore.expectAuth(false);
+});
+
 it("does not replay the signed-in chat when the facade starts a new chat after sign-out", async () => {
     const restore = await beginAuthRestore(ConversationState.Loading, { cachedAuth: true, signedOut: true });
     restore.deliver();
@@ -264,6 +298,7 @@ it("does not replay the signed-in chat when the facade starts a new chat after s
 
 it.each([false, true])("replays the saved flag without a same-chat transition (cached: %s)", async cachedAuth => {
     const restore = await beginAuthRestore(ConversationState.Active, { cachedAuth, localAuth: !cachedAuth });
+    restore.expectAuth(cachedAuth);
     restore.transition(!cachedAuth, "other");
     expect(await restore.replay()).toEqual(restore.liveChatContext);
     restore.expectAuth(cachedAuth);
