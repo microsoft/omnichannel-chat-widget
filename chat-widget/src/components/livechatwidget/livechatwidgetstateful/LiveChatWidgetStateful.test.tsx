@@ -117,7 +117,14 @@ function restoreWidget(props: ILiveChatWidgetProps, facade: object) {
     };
 }
 
-async function beginAuthRestore(conversationState: ConversationState, { cachedAuth = false, localAuth = false, signedOut = false, ended = false } = {}) {
+async function beginAuthRestore(conversationState: ConversationState, options: {
+    cachedAuth?: boolean;
+    localAuth?: boolean;
+    signedOut?: boolean;
+    ended?: boolean;
+    duringLookup?: boolean[];
+} = {}) {
+    const { cachedAuth = false, localAuth = false, signedOut = false, ended = false, duringLookup = [] } = options;
     const chatConfig = {
         ChatWidgetLanguage: undefined, DataMaskingInfo: undefined, LiveChatVersion: 2,
         LiveChatConfigAuthSettings: { msdyn_javascriptclientfunction: "getAuthToken" },
@@ -144,9 +151,21 @@ async function beginAuthRestore(conversationState: ConversationState, { cachedAu
         saved.appStates.startChatFailed = true;
         saved.domainStates.startChatFailureType = StartChatFailureType.ConversationDetailsRetrievalFailure;
     }
+    const transition = (isAuthenticated: boolean, requestId = liveChatContext.requestId) => act(() =>
+        BroadcastService.getAnyMessage().next({
+            eventName: isAuthenticated ? BroadcastEvent.MidConversationAuthSucceeded : BroadcastEvent.MidConversationAuthReset,
+            payload: { isAuthenticated, requestId }
+        }));
+    let finishLookup!: () => void;
+    const getAuthToken = jest.fn(async () => {
+        if (duringLookup.length) {
+            await new Promise<void>(resolve => { finishLookup = resolve; });
+        }
+        return signedOut ? null : `test.${btoa("{}")}.test`;
+    });
     const facade = new FacadeChatSDK({
         chatSDK, chatConfig, isAuthenticated: true, isSDKMocked: false,
-        getAuthToken: async () => signedOut ? null : `test.${btoa("{}")}.test`
+        getAuthToken
     }, false);
     const start = jest.spyOn(chatSDK, "startChat").mockImplementation(async params => {
         const context = params?.liveChatContext ?? freshContext;
@@ -179,14 +198,16 @@ async function beginAuthRestore(conversationState: ConversationState, { cachedAu
     const launcher = await screen.findByText("Let's Chat!");
     BroadcastService.postMessage({ eventName: cacheId, payload: saved });
     fireEvent.click(launcher);
+    if (duringLookup.length) {
+        await waitFor(() => expect(getAuthToken).toHaveBeenCalledTimes(1));
+        expect(start).not.toHaveBeenCalled();
+        expect(chatSDK.requestId).not.toBe(liveChatContext.requestId);
+        duringLookup.forEach(value => transition(value));
+        finishLookup();
+    }
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     expect(start.mock.calls[0][0]?.liveChatContext).toEqual(signedOut ? undefined : liveChatContext);
     expect(start.mock.calls[0][0]?.wasAuthenticated).toBe(cachedAuth);
-    const transition = (isAuthenticated: boolean, requestId = liveChatContext.requestId) => act(() =>
-        BroadcastService.getAnyMessage().next({
-            eventName: isAuthenticated ? BroadcastEvent.MidConversationAuthSucceeded : BroadcastEvent.MidConversationAuthReset,
-            payload: { isAuthenticated, requestId }
-        }));
     const expectAuth = (expected: boolean) => {
         expect(latest.appStates.isUserAuthenticated).toBe(expected);
         expect(getLiveChatWidgetContextInitialState(props).appStates.isUserAuthenticated).toBe(expected);
@@ -223,6 +244,12 @@ it.each([false, true])("keeps the latest same-chat transition during adapter set
     restore.transition(!authenticated);
     restore.transition(authenticated);
     restore.expectAuth(authenticated);
+    await restore.replay();
+    restore.expectAuth(authenticated);
+});
+
+it.each([false, true])("keeps the latest same-chat transition during token lookup (authenticated: %s)", async authenticated => {
+    const restore = await beginAuthRestore(ConversationState.Active, { cachedAuth: !authenticated, duringLookup: [!authenticated, authenticated] });
     await restore.replay();
     restore.expectAuth(authenticated);
 });

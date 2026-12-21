@@ -63,15 +63,16 @@ const initStartChatGuards = new WeakMap<object, IStartChatGuard>();
 // this restore can override the snapshot, never a flag left in the local widget.
 export const applyAuthTransition = (facade: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, requestId: string | undefined, authenticated: boolean) => {
     const restore = initStartChatGuards.get(facade)?.restoreAuth;
-    if (requestId && requestId !== facade.getChatSDK().requestId) {
-        return;
-    }
     if (restore) {
         if (!requestId || requestId !== restore.requestId) {
             return;
         }
-        restore.sessionId = facade.getChatSDK().sessionId;
+        // During token lookup the SDK still has the previous request ID. Retain the
+        // event for replay, but do not apply it to that previous session.
         restore.authenticated = authenticated;
+    }
+    if (requestId && requestId !== facade.getChatSDK().requestId) {
+        return;
     }
     dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: authenticated });
 };
@@ -358,7 +359,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             // 2. Mid-auth: If no token, sets deferInitialAuth=true for unauthenticated flow
             // 3. Mid-auth: On reconnect with valid token, calls authenticateChat to upgrade conversation
             await facadeChatSDK.startChat(startChatOptionalParams);
-            if (guard.restoreAuth && !startChatOptionalParams.liveChatContext) {
+            if (guard.restoreAuth && startChatOptionalParams.liveChatContext) {
+                guard.restoreAuth.sessionId = facadeChatSDK.getChatSDK().sessionId;
+            } else if (guard.restoreAuth) {
                 // On sign-out the facade discards the reconnect parameters and starts a new chat.
                 guard.restoreAuth = undefined;
                 persistedState = undefined;
@@ -416,7 +419,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                     (!context.sessionId || context.sessionId === sdk.sessionId) &&
                     (!chatToken?.requestId || chatToken.requestId === restore.requestId) &&
                     (!context.chatToken?.chatId || context.chatToken.chatId === chatToken?.chatId) &&
-                    (restore.authenticated === undefined || restore.sessionId === sdk.sessionId) &&
+                    restore.sessionId === sdk.sessionId &&
                     !chatDisconnectEventReceived && (!conversationEndedBy || conversationEndedBy === ConversationEndEntity.NotSet);
                 const isUserAuthenticated = sameChat && (restore.authenticated ?? persistedState.appStates.isUserAuthenticated);
                 restoredState = { ...restoredState, appStates: { ...restoredState.appStates, isUserAuthenticated } };
