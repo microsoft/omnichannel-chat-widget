@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 - Chat Widget prereleases on npm `next` now use `2.0.3` as the base so they sort above stable `2.0.2`.
 
 ### Fixed
+- [Bug] When a chat resumes in another tab, the widget keeps the latest sign-in or sign-out event for that chat instead of restoring an older authentication flag. (AB#6868935)
 - [Bug] A reload during a retry of a failed conversation lookup now keeps the saved chat available until the retry finishes. (AB#6868935)
 - [Bug] A failed lookup in another tab now preserves the saved chat's authentication flag for retry. The widget clears that flag when the chat expires, the customer closes it, or the retry fails for another reason. (AB#6868935)
 - [Bug] Customer and agent message edits no longer increase the unread count or trigger a new message notification. (AB#6868935)

@@ -1,5 +1,5 @@
 import { BroadcastEvent, ConversationStage, LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
-import { Constants, LiveWorkItemState, WidgetLoadTelemetryMessage } from "../../../common/Constants";
+import { Constants, ConversationEndEntity, LiveWorkItemState, WidgetLoadTelemetryMessage } from "../../../common/Constants";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
 import { handleChatReconnect, isPersistentEnabled, isReconnectEnabled } from "./reconnectChatHelper";
@@ -31,6 +31,7 @@ import { updateTelemetryData } from "./updateSessionDataForTelemetry";
 
 interface IStartChatGuard {
     inFlight: boolean;
+    restoreAuth?: { requestId: string; sessionId?: string | null; authenticated?: boolean };
 }
 
 /**
@@ -57,6 +58,23 @@ interface IStartChatGuard {
  */
 const prepareStartChatGuards = new WeakMap<object, IStartChatGuard>();
 const initStartChatGuards = new WeakMap<object, IStartChatGuard>();
+
+// The broadcast can arrive before the adapter is ready. Only a delivered event for
+// this restore can override the snapshot, never a flag left in the local widget.
+export const applyAuthTransition = (facade: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, requestId: string | undefined, authenticated: boolean) => {
+    const restore = initStartChatGuards.get(facade)?.restoreAuth;
+    if (requestId && requestId !== facade.getChatSDK().requestId) {
+        return;
+    }
+    if (restore) {
+        if (!requestId || requestId !== restore.requestId) {
+            return;
+        }
+        restore.sessionId = facade.getChatSDK().sessionId;
+        restore.authenticated = authenticated;
+    }
+    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: authenticated });
+};
 
 // Fallback owner used only when no FacadeChatSDK instance is available to key on, so the guard
 // degrades to the module wide behaviour instead of disappearing altogether.
@@ -269,6 +287,7 @@ const initStartChat = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<IL
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, state: ILiveChatWidgetContext | undefined, props?: ILiveChatWidgetProps, params?: StartChatOptionalParams, persistedState?: ILiveChatWidgetContext): Promise<ConversationState | undefined> => {
     let isStartChatSuccessful = false;
+    const guard = getGuard(initStartChatGuards, facadeChatSDK);
     const persistentChatEnabled = isPersistentChatEnabled(state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode);
     const retryingLookup = !!params?.liveChatContext &&
         (persistedState ?? state)?.domainStates?.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure;
@@ -324,9 +343,10 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             // Used to detect auth transitions (Auth->Unauth) and decide whether to call authenticateChat
             const midAuthEnabled = isMidAuthEnabled(state?.domainStates?.liveChatConfig);
             if (midAuthEnabled) {
-                const isUserAuthenticated = state?.appStates?.isUserAuthenticated === true ||
-                                            persistedState?.appStates?.isUserAuthenticated === true;
-                startChatOptionalParams.wasAuthenticated = isUserAuthenticated;
+                startChatOptionalParams.wasAuthenticated = (persistedState ?? state)?.appStates?.isUserAuthenticated === true;
+                if (persistedState && startChatOptionalParams.liveChatContext) {
+                    guard.restoreAuth = { requestId: startChatOptionalParams.liveChatContext.requestId };
+                }
             }
 
             // startTime is used to determine if a message is history or new, better to be set before creating the adapter to get bandwidth
@@ -338,6 +358,13 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             // 2. Mid-auth: If no token, sets deferInitialAuth=true for unauthenticated flow
             // 3. Mid-auth: On reconnect with valid token, calls authenticateChat to upgrade conversation
             await facadeChatSDK.startChat(startChatOptionalParams);
+            if (guard.restoreAuth && !startChatOptionalParams.liveChatContext) {
+                // On sign-out the facade discards the reconnect parameters and starts a new chat.
+                guard.restoreAuth = undefined;
+                persistedState = undefined;
+                dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: undefined });
+                dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+            }
             logStartChatComplete();
             isStartChatSuccessful = true;
             chatToken = await createAdapterAndSubscribe(facadeChatSDK, dispatch, setAdapter, startTime, props);
@@ -375,11 +402,25 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
 
         if (persistedState) {
             // A failed restore in another tab can save the context without a top-level chat token.
-            const restoredState = retryingLookup ? {
+            let restoredState = retryingLookup ? {
                 ...persistedState,
                 appStates: { ...persistedState.appStates, conversationState: ConversationState.Active, startChatFailed: false },
                 domainStates: { ...persistedState.domainStates, chatToken, startChatFailureType: StartChatFailureType.Generic }
             } : persistedState;
+            const restore = guard.restoreAuth;
+            if (restore) {
+                const sdk = facadeChatSDK.getChatSDK();
+                const context = persistedState.domainStates.liveChatContext;
+                const { conversationEndedBy, chatDisconnectEventReceived } = persistedState.appStates;
+                const sameChat = !!restore.requestId && sdk.requestId === restore.requestId && context?.requestId === restore.requestId &&
+                    (!context.sessionId || context.sessionId === sdk.sessionId) &&
+                    (!chatToken?.requestId || chatToken.requestId === restore.requestId) &&
+                    (!context.chatToken?.chatId || context.chatToken.chatId === chatToken?.chatId) &&
+                    (restore.authenticated === undefined || restore.sessionId === sdk.sessionId) &&
+                    !chatDisconnectEventReceived && (!conversationEndedBy || conversationEndedBy === ConversationEndEntity.NotSet);
+                const isUserAuthenticated = sameChat && (restore.authenticated ?? persistedState.appStates.isUserAuthenticated);
+                restoredState = { ...restoredState, appStates: { ...restoredState.appStates, isUserAuthenticated } };
+            }
             dispatch({ type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: restoredState });
             logWidgetLoadComplete(WidgetLoadTelemetryMessage.PersistedStateRetrievedMessage);
             // Set post chat context in state, load in background to do not block the load
@@ -404,6 +445,8 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         return ConversationState.Active;
     } catch (ex) {
         return handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful, persistedState, retryingLookup);
+    } finally {
+        guard.restoreAuth = undefined;
     }
 };
 

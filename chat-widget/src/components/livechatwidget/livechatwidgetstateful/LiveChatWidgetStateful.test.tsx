@@ -1,11 +1,13 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ChatSDKError, ChatSDKErrorName, OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
 import LiveChatVersion from "@microsoft/omnichannel-chat-sdk/lib/core/LiveChatVersion";
 import type OmnichannelMessage from "@microsoft/omnichannel-chat-sdk/lib/core/messaging/OmnichannelMessage";
 import { ResourceType, Role } from "@microsoft/omnichannel-chat-sdk/lib/core/messaging/OmnichannelMessage";
 import createOmnichannelMessage from "@microsoft/omnichannel-chat-sdk/lib/utils/createOmnichannelMessage";
+import { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
+import { ConversationEndEntity } from "../../../common/Constants";
 import { BroadcastEvent } from "../../../common/telemetry/TelemetryConstants";
 import { TelemetryManager } from "../../../common/telemetry/TelemetryManager";
 import { defaultTelemetryConfiguration } from "../../../common/telemetry/defaultConfigs/defaultTelemetryConfiguration";
@@ -17,6 +19,7 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { createReducer } from "../../../contexts/createReducer";
 import { getLiveChatWidgetContextInitialState } from "../../../contexts/common/LiveChatWidgetContextInitialState";
+import * as adapter from "../common/createAdapter";
 import { isCachedChatRestorable } from "../common/isCachedChatRestorable";
 import type { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetStateful } from "./LiveChatWidgetStateful";
@@ -101,7 +104,9 @@ function restoreWidget(props: ILiveChatWidgetProps, facade: object) {
     TelemetryManager.InternalTelemetryData = { lcwRuntimeId: "restore" };
     jest.spyOn(BroadcastService, "postMessage").mockImplementation(event => BroadcastService.getAnyMessage().next(event));
     return function Widget({ state }: { state: ReturnType<typeof getLiveChatWidgetContextInitialState> }) {
-        const store = React.useReducer(createReducer(), state);
+        // Seed the reducer's in-memory copy too, so a previous mount cannot end this chat.
+        const reducer = createReducer();
+        const store = React.useReducer(reducer, state, initial => reducer(initial, { type: LiveChatWidgetActionType.SET_WIDGET_STATE, payload: initial }));
         return (
             <ChatContextStore.Provider value={store}>
                 <FacadeChatSDKStore.Provider value={[facade, jest.fn()]}>
@@ -111,6 +116,160 @@ function restoreWidget(props: ILiveChatWidgetProps, facade: object) {
         );
     };
 }
+
+async function beginAuthRestore(conversationState: ConversationState, { cachedAuth = false, localAuth = false, signedOut = false, ended = false } = {}) {
+    const chatConfig = {
+        ChatWidgetLanguage: undefined, DataMaskingInfo: undefined, LiveChatVersion: 2,
+        LiveChatConfigAuthSettings: { msdyn_javascriptclientfunction: "getAuthToken" },
+        LiveWSAndLiveChatEngJoin: { msdyn_authenticatedsigninoptional: "true", msdyn_postconversationsurveyenable: "false" },
+        allowedFileExtensions: "", maxUploadFileSize: ""
+    };
+    const props = { ...widgetProps(`auth-${expect.getState().currentTestName}`), chatConfig };
+    const { chatSDK } = props;
+    const cacheId = getWidgetCacheIdfromProps(props);
+    const initial = getLiveChatWidgetContextInitialState(props);
+    const saved = getLiveChatWidgetContextInitialState(props);
+    const liveChatContext = { requestId: "saved", sessionId: "session", chatToken: { chatId: "chat" } };
+    const freshContext = { requestId: "new", sessionId: "new-session", chatToken: { chatId: "new-chat" } };
+    initial.appStates.isUserAuthenticated = localAuth;
+    saved.appStates.isUserAuthenticated = cachedAuth;
+    if (ended) {
+        saved.appStates.conversationEndedBy = ConversationEndEntity.Agent;
+    }
+    saved.appStates.conversationState = conversationState;
+    saved.domainStates.liveChatContext = liveChatContext;
+    if (conversationState === ConversationState.Active) {
+        saved.domainStates.chatToken = liveChatContext.chatToken;
+    } else {
+        saved.appStates.startChatFailed = true;
+        saved.domainStates.startChatFailureType = StartChatFailureType.ConversationDetailsRetrievalFailure;
+    }
+    const facade = new FacadeChatSDK({
+        chatSDK, chatConfig, isAuthenticated: true, isSDKMocked: false,
+        getAuthToken: async () => signedOut ? null : `test.${btoa("{}")}.test`
+    }, false);
+    const start = jest.spyOn(chatSDK, "startChat").mockImplementation(async params => {
+        const context = params?.liveChatContext ?? freshContext;
+        chatSDK.requestId = context.requestId;
+        chatSDK.sessionId = context.sessionId ?? null;
+    });
+    const authenticate = jest.spyOn(chatSDK, "authenticateChat").mockResolvedValue(undefined);
+    const getToken = jest.spyOn(chatSDK, "getChatToken").mockResolvedValue(signedOut ? freshContext.chatToken : liveChatContext.chatToken);
+    jest.spyOn(chatSDK, "getCurrentLiveChatContext").mockResolvedValue(freshContext);
+    jest.spyOn(chatSDK, "getLiveChatConfig").mockResolvedValue(chatConfig);
+    jest.spyOn(chatSDK, "onNewMessage").mockResolvedValue(undefined);
+    jest.spyOn(chatSDK, "onAgentEndSession").mockResolvedValue(undefined);
+    let finishAdapter!: () => void;
+    const create = jest.spyOn(adapter, "createAdapter").mockImplementation(() =>
+        new Promise(resolve => { finishAdapter = () => resolve({}); }));
+    const Widget = restoreWidget(props, facade);
+    let deliverAuth!: () => void;
+    let latest = initial;
+    jest.spyOn(BroadcastService, "postMessage").mockImplementation(event => {
+        if (event.eventName === BroadcastEvent.MidConversationAuthSucceeded || event.eventName === BroadcastEvent.MidConversationAuthReset) {
+            deliverAuth = () => BroadcastService.getAnyMessage().next(event);
+        } else {
+            if (event.eventName === cacheId) {
+                latest = event.payload;
+            }
+            BroadcastService.getAnyMessage().next(event);
+        }
+    });
+    render(<Widget state={initial} />);
+    const launcher = await screen.findByText("Let's Chat!");
+    BroadcastService.postMessage({ eventName: cacheId, payload: saved });
+    fireEvent.click(launcher);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(start.mock.calls[0][0]?.liveChatContext).toEqual(signedOut ? undefined : liveChatContext);
+    expect(start.mock.calls[0][0]?.wasAuthenticated).toBe(cachedAuth);
+    const transition = (isAuthenticated: boolean, requestId = liveChatContext.requestId) => act(() =>
+        BroadcastService.getAnyMessage().next({
+            eventName: isAuthenticated ? BroadcastEvent.MidConversationAuthSucceeded : BroadcastEvent.MidConversationAuthReset,
+            payload: { isAuthenticated, requestId }
+        }));
+    const expectAuth = (expected: boolean) => {
+        expect(latest.appStates.isUserAuthenticated).toBe(expected);
+        expect(getLiveChatWidgetContextInitialState(props).appStates.isUserAuthenticated).toBe(expected);
+    };
+    const replay = async () => {
+        await act(async () => { finishAdapter(); });
+        const restored = getStateFromCache(cacheId);
+        expect(restored.appStates.conversationState).toBe(ended ? ConversationState.InActive : ConversationState.Active);
+        return restored.domainStates.liveChatContext;
+    };
+    return { chatSDK, getToken, authenticate, liveChatContext, freshContext, transition, deliver: () => act(deliverAuth), replay, expectAuth };
+}
+
+it.each([ConversationState.Active, ConversationState.Error, ConversationState.Loading].flatMap(conversationState =>
+    [true, false].map(beforeReplay => ({ conversationState, beforeReplay }))
+))("retains cross-tab authentication for state $conversationState (before replay: $beforeReplay)", async ({ conversationState, beforeReplay }) => {
+    const restore = await beginAuthRestore(conversationState);
+    expect(restore.authenticate).toHaveBeenCalledTimes(1);
+    restore.expectAuth(false);
+    if (beforeReplay) {
+        restore.deliver();
+        restore.expectAuth(true);
+    }
+    expect(await restore.replay()).toEqual(restore.liveChatContext);
+    if (!beforeReplay) {
+        restore.expectAuth(false);
+        restore.deliver();
+    }
+    restore.expectAuth(true);
+});
+
+it.each([false, true])("keeps the latest same-chat transition during adapter setup (authenticated: %s)", async authenticated => {
+    const restore = await beginAuthRestore(ConversationState.Error, { cachedAuth: !authenticated });
+    restore.transition(!authenticated);
+    restore.transition(authenticated);
+    restore.expectAuth(authenticated);
+    await restore.replay();
+    restore.expectAuth(authenticated);
+});
+
+it("does not replay the signed-in chat when the facade starts a new chat after sign-out", async () => {
+    const restore = await beginAuthRestore(ConversationState.Loading, { cachedAuth: true, signedOut: true });
+    restore.deliver();
+    restore.expectAuth(false);
+    expect(await restore.replay()).toEqual(restore.freshContext);
+    restore.expectAuth(false);
+});
+
+it.each([false, true])("replays the saved flag without a same-chat transition (cached: %s)", async cachedAuth => {
+    const restore = await beginAuthRestore(ConversationState.Active, { cachedAuth, localAuth: !cachedAuth });
+    restore.transition(!cachedAuth, "other");
+    expect(await restore.replay()).toEqual(restore.liveChatContext);
+    restore.expectAuth(cachedAuth);
+});
+
+it.each(["request", "session", "chat"])("does not carry a delivered sign-in into a different %s", async changed => {
+    const restore = await beginAuthRestore(ConversationState.Error);
+    restore.deliver();
+    restore.expectAuth(true);
+    if (changed === "request") {
+        restore.chatSDK.requestId = restore.freshContext.requestId;
+    } else if (changed === "session") {
+        restore.chatSDK.sessionId = restore.freshContext.sessionId;
+    } else {
+        restore.getToken.mockResolvedValue(restore.freshContext.chatToken);
+    }
+    await restore.replay();
+    restore.expectAuth(false);
+});
+
+it("does not restore cached authentication for an ended chat", async () => {
+    const restore = await beginAuthRestore(ConversationState.Active, { cachedAuth: true, ended: true });
+    await restore.replay();
+    restore.expectAuth(false);
+});
+
+it("ignores a late restore sign-in after the SDK leaves that chat", async () => {
+    const restore = await beginAuthRestore(ConversationState.Active);
+    await restore.replay();
+    restore.chatSDK.requestId = restore.freshContext.requestId;
+    restore.deliver();
+    restore.expectAuth(false);
+});
 
 it.each([ConversationState.Error, ConversationState.Loading])("keeps a failed %s chat restorable throughout a retry", async conversationState => {
     const base = widgetProps(`retry-${conversationState}`);

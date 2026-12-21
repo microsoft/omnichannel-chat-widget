@@ -6,7 +6,7 @@ import { IStackStyles, Stack } from "@fluentui/react";
 import React, { Dispatch, useEffect, useRef, useState } from "react";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { chatSDKStateCleanUp, endChat, endChatStateCleanUp, prepareEndChat } from "../common/endChat";
-import { checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
+import { applyAuthTransition, checkIfConversationStillValid, initStartChat, prepareStartChat, setPreChatAndInitiateChat } from "../common/startChat";
 import {
     createTimer,
     getBroadcastChannelName,
@@ -807,7 +807,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             .subscribe((msg) => {
                 if (msg?.payload?.isAuthenticated) {
                     // Only store boolean flag, NOT the token - token is managed by FacadeChatSDK
-                    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: true });
+                    applyAuthTransition(facadeChatSDK, dispatch, msg.payload.requestId, true);
                 }
             });
 
@@ -817,7 +817,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         const authResetSub = BroadcastService.getMessageByEventName(BroadcastEvent.MidConversationAuthReset)
             .subscribe((msg) => {
                 if (msg?.payload?.isAuthenticated === false) {
-                    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+                    applyAuthTransition(facadeChatSDK, dispatch, msg.payload.requestId, false);
                 }
             });
 
@@ -825,7 +825,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             authSucceededSub.unsubscribe();
             authResetSub.unsubscribe();
         };
-    }, [dispatch]);
+    }, [dispatch, facadeChatSDK]);
 
     // if props state gets updates we need to update the renderingMiddlewareProps in the state
     useEffect(() => {
