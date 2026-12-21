@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - Update `@microsoft/omnichannel-chat-sdk` from `2.0.2-main.355218f` to `2.1.0-main.e9f7e9e` in the widget and automation tests. The SDK distinguishes temporary lookup failures from missing chats. For authenticated chats with `getAuthToken`, it refreshes near expiry by default and retries eligible calls once after HTTP 401. ACS `onNewMessage` now delivers customer edits. Treat `MessageUpdate` as an edit, not a new notification. See the [pinned SDK notes](https://github.com/microsoft/omnichannel-chat-sdk/blob/e9f7e9e9f5712d9b76c9b3be1cd5ee43d3b23e70/CHANGELOG.md) under `2.1.0` and `Unreleased` for renewal limits, `onChatTokenRenewalStopped`, unread-count errors, send diagnostics, optional session retention on close failure and configuration fallback. (AB#6868935)
+- Chat Widget prereleases on npm `next` now use `2.0.3` as the base so they sort above stable `2.0.2`.
 
 ### Fixed
 - [Bug] A reload during a retry of a failed conversation lookup now keeps the saved chat available until the retry finishes. (AB#6868935)
