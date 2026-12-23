@@ -8,7 +8,7 @@ import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/Tel
 import { chatSDKStateCleanUp, endChat, endChatStateCleanUp, prepareEndChat } from "../common/endChat";
 import { checkIfConversationStillValid, initStartChat, prepareStartChat, selectStartCache, setPreChatAndInitiateChat } from "../common/startChat";
 import type { StartCache } from "../common/cachedChatRestore";
-import { cachedChatRestores } from "../common/cachedChatRestore";
+import { cachedChatRestores, readRestoreCache } from "../common/cachedChatRestore";
 import {
     createTimer,
     getBroadcastChannelName,
@@ -861,8 +861,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     useLayoutEffect(() => {
         const restore = cachedChatRestores.get(facadeChatSDK);
         if (restore && saveRestore.current) {
-            // Without a stable read, close locally without publishing a reset for a possibly valid chat.
-            pendingRestoreEvent.current = restore.ownershipLoss === "busy" ? null : prepareWidgetStateChange();
+            // An edit during an SDK await must not recreate a removed chat before the next ownership check.
+            const status = restore.cancelled ? restore.ownershipLoss : readRestoreCache(props).status;
+            pendingRestoreEvent.current = status === "busy" || status === "reset" || status === "unavailable"
+                ? null : prepareWidgetStateChange();
         }
     }, [state]);
 

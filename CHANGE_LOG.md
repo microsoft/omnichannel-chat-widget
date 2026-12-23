@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- [Bug] If another writer removes or closes a saved chat during startup, the widget stops the restore and releases the connection. (AB#6872689)
 - [Bug] If another tab saves a different chat during restore, the widget stops the old restore and releases its connection. This also applies to reconnect-only chats, new chats after sign-out, and the final context lookup. The next reload can restore the replacement from shared local storage or a coordinated custom store. (AB#6872689)
 - [Bug] When browser storage is blocked, the widget sends the actual loading state through the parent relay on broadcast delivery instead of saving an old chat as active during lookup. (AB#6872689)
 - [Bug] When the host ends the SDK session, a late chat restore no longer replaces the post-chat survey. (AB#6872689)

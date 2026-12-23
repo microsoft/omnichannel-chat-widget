@@ -2512,6 +2512,7 @@ describe("cached chat restore on reload", () => {
         });
         await act(async () => { render(<LiveChatWidget {...props} />, { legacyRoot }); });
         expect(atStart?.appStates.isUserAuthenticated).toBe(false);
+        expect(atStart?.appStates.conversationState).toBe(ConversationState.Loading);
         expect(atStart?.domainStates.liveChatContext).toBeUndefined();
         expect(atAdapter?.domainStates.liveChatContext).toEqual(replacement);
         expect(atAdapter?.appStates.conversationState).toBe(ConversationState.Active);
@@ -2832,6 +2833,109 @@ describe("cached chat restore on reload", () => {
         expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining(
             phase === "token" ? { reconnectId: "other-reconnect" } : replace || signedOut ? { liveChatContext: expected } : { reconnectId: "refreshed" }
         ));
+    });
+
+    it.each([
+        { supplied: true, phase: "start", reset: "remove" },
+        { supplied: true, phase: "start", reset: "close" },
+        { supplied: true, phase: "adapter", reset: "remove" },
+        { supplied: true, phase: "adapter", reset: "close" },
+        { supplied: false, phase: "start", reset: "remove" },
+        { supplied: false, phase: "adapter", reset: "remove" },
+        { supplied: false, phase: "start", reset: "close" },
+        { supplied: false, phase: "adapter", reset: "close" },
+        { supplied: false, phase: "context", reset: "remove" },
+        { supplied: false, phase: "adapter", reset: "remove", signedOut: true },
+        { supplied: true, phase: "start", reset: "close", signedOut: true },
+        { supplied: false, phase: "adapter", reset: "remove", failedEditRead: true },
+        { supplied: false, phase: "start", reset: "close", reject: true },
+        { supplied: true, phase: "adapter", reset: "remove", reject: true },
+        { supplied: false, phase: "token", reset: "remove", reject: true },
+        { supplied: true, phase: "context", reset: "close", reject: true },
+        { supplied: true, phase: "adapter", reset: "unavailable" },
+        { supplied: false, phase: "adapter", reset: "expired" }
+    ] as const)("checks a pending restore after a cache reset (%j)", async scenario => {
+        const { supplied, phase, reset } = scenario;
+        const signedOut = "signedOut" in scenario && scenario.signedOut;
+        const rejected = "reject" in scenario;
+        const { sdk, props, key, read, post } = setup(false, ConversationState.Active, liveChatContext, {
+            widgetId: `reset-${supplied}-${phase}-${reset}-${signedOut}-${rejected}-${"failedEditRead" in scenario}`, signedOut
+        });
+        const cache = new Map([[key, JSON.stringify(read())]]);
+        const custom = {
+            getData: jest.fn((id: string) => cache.get(id)),
+            setData: (id: string, value: string) => cache.set(id, value),
+            removeData: (id: string) => cache.delete(id)
+        };
+        const widgetProps = { ...props, contextDataStore: supplied ? custom : undefined };
+        const current = () => getLiveChatWidgetContextInitialState(widgetProps);
+        const store = supplied ? custom : defaultClientDataStoreProvider(30);
+        let resume!: () => void;
+        const pending = new Promise<void>((resolve, reject) => {
+            resume = rejected ? () => reject(new Error("Setup failed")) : resolve;
+        });
+        const adapter = { end: jest.fn() };
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        sdk.startChat.mockReturnValueOnce(phase === "start" ? pending : Promise.resolve());
+        sdk.createChatAdapter.mockReturnValueOnce(phase === "adapter" ? pending.then(() => adapter) : Promise.resolve(adapter));
+        const local = signedOut ? { requestId: "replacement", chatToken: { chatId: "fresh" } } : liveChatContext;
+        sdk.getChatToken.mockReturnValueOnce(phase === "token" ? pending.then(() => local.chatToken) : Promise.resolve(local.chatToken));
+        sdk.getCurrentLiveChatContext.mockReturnValueOnce(phase === "context" ? pending.then(() => local) : Promise.resolve(local));
+        const widget = render(<LiveChatWidget {...widgetProps} />);
+        const waiting = { start: sdk.startChat, adapter: sdk.createChatAdapter, token: sdk.getChatToken, context: sdk.getCurrentLiveChatContext };
+        await waitFor(() => expect(waiting[phase]).toHaveBeenCalled());
+        expect(current().domainStates.liveChatContext).toEqual(signedOut && phase === "start" ? undefined : local);
+        post.mockClear();
+        if (reset === "remove") {
+            store.removeData(key);
+        } else if (reset === "close") {
+            const closed = current();
+            closed.appStates.conversationState = ConversationState.Closed;
+            closed.domainStates.liveChatContext = undefined;
+            closed.domainStates.chatToken = undefined;
+            if (supplied) {
+                custom.setData(key, JSON.stringify(closed));
+            } else {
+                registerBroadcastServiceForStorage(key, 30, StorageType.localStorage)({ eventName: key, payload: closed });
+            }
+        } else if (reset === "expired") {
+            jest.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60000);
+        } else {
+            custom.getData.mockImplementationOnce(() => { throw new Error("Temporary read failure"); });
+        }
+        const retained = reset === "unavailable";
+        if (!retained) {
+            expect(current().domainStates.liveChatContext).toBeUndefined();
+            if (phase === "adapter") {
+                if ("failedEditRead" in scenario) {
+                    jest.spyOn(Storage.prototype, "getItem").mockImplementationOnce(() => { throw new Error("Temporary read failure"); });
+                }
+                act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } }));
+                expect(current().domainStates.liveChatContext).toBeUndefined();
+            }
+        }
+        await act(async () => { resume(); });
+        const states = post.mock.calls.map(([event]) => event).filter(event => event.eventName === key);
+        if (!retained) {
+            expect(states.some(event => event.payload.appStates.conversationState === ConversationState.Active)).toBe(false);
+        }
+        expect(states[states.length - 1].payload.appStates.conversationState).toBe(retained ? ConversationState.Active : ConversationState.Closed);
+        const disconnect = !retained && !(rejected && phase === "start");
+        const dispose = disconnect && phase !== "start" && !(rejected && phase === "adapter");
+        expect(sdk.endChat).toHaveBeenCalledTimes(disconnect ? 1 : 0);
+        expect(adapter.end).toHaveBeenCalledTimes(dispose ? 1 : 0);
+        if (disconnect) {
+            expect(sdk.endChat).toHaveBeenCalledWith({ isSessionEnded: !signedOut });
+        }
+        widget.unmount();
+        expect(sdk.endChat).toHaveBeenCalledTimes(disconnect ? 1 : 0);
+        expect(adapter.end).toHaveBeenCalledTimes(dispose ? 1 : 0);
+        expect(current().domainStates.liveChatContext).toEqual(retained ? liveChatContext : undefined);
+        sdk.startChat.mockClear();
+        sdk.getConversationDetails.mockClear();
+        await act(async () => { render(<LiveChatWidget {...widgetProps} />); });
+        expect(sdk.getConversationDetails).toHaveBeenCalledTimes(retained ? 1 : 0);
+        expect(sdk.startChat).toHaveBeenCalledTimes(retained ? 1 : 0);
     });
 
     it.each(["token", "context"])("accepts a rotated reconnect ID when the %s confirms the chat", async phase => {

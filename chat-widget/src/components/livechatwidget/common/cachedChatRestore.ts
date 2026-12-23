@@ -1,12 +1,16 @@
-import { ChatCacheBusyError, getStateFromCache } from "../../../common/utils";
+import { ChatCacheBusyError, getStateFromCache, getWidgetCacheIdfromProps } from "../../../common/utils";
 import { LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
+import { defaultClientDataStoreProvider, isCookieAllowed } from "../../../common/storage/default/defaultClientDataStoreProvider";
 
+import { ConversationState } from "../../../contexts/common/ConversationState";
 import type { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
 import type { IContextDataStore } from "../../../common/interfaces/IContextDataStore";
 import type { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
 import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
+import type { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
+import { chatKeys } from "../../../common/storage/default/chatKeys";
 
 export interface StartCache {
     key: string;
@@ -27,6 +31,25 @@ export const readStartCache = (key: string, store?: IContextDataStore): StartCac
         });
         return undefined;
     }
+};
+
+// Only a successful read of a shared store can prove removal. Sign-out temporarily saves Loading without IDs.
+export const readRestoreCache = (props: ILiveChatWidgetProps) => {
+    if (!props.contextDataStore && (props.useSessionStorage || !isCookieAllowed())) {
+        return { status: "uncoordinated" } as const;
+    }
+    const snapshot = readStartCache(getWidgetCacheIdfromProps(props), props.contextDataStore ?? defaultClientDataStoreProvider());
+    if (!snapshot) {
+        return { status: "busy" } as const;
+    }
+    const current = snapshot.state;
+    if (current === null) {
+        return { status: "unavailable" } as const;
+    }
+    if (!current || (current.appStates?.conversationState === ConversationState.Closed && !chatKeys(current).length)) {
+        return { status: "reset" } as const;
+    }
+    return { status: "current", current } as const;
 };
 
 export const cachedChatRestores = new WeakMap<FacadeChatSDK, {

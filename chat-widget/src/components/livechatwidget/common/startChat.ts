@@ -1,10 +1,9 @@
 import { BroadcastEvent, ConversationStage, LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 import { Constants, LiveWorkItemState, WidgetLoadTelemetryMessage } from "../../../common/Constants";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
-import { cachedChatRestores, readStartCache } from "./cachedChatRestore";
+import { cachedChatRestores, readRestoreCache, readStartCache } from "./cachedChatRestore";
 import { chatSDKStateCleanUp, closeChatStateCleanUp } from "./endChat";
 import { checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
-import { defaultClientDataStoreProvider, isCookieAllowed } from "../../../common/storage/default/defaultClientDataStoreProvider";
 import { handleChatReconnect, isPersistentEnabled, isReconnectEnabled } from "./reconnectChatHelper";
 import { forceEndChat, handleStartChatError, logStartChatComplete, logWidgetLoadComplete } from "./startChatErrorHandler";
 
@@ -251,6 +250,32 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     let tokenChatId: string | undefined;
     const persistentChatEnabled = isPersistentChatEnabled(state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode);
 
+    const cancelRestore = (reason: "busy" | "superseded") => {
+        const restore = cachedChatRestores.get(facadeChatSDK);
+        if (!restore || restore.cancelled) {
+            return !!restore?.cancelled;
+        }
+        restore.ownershipLoss = reason;
+        restore.cancelled = "sdkCleanupPending";
+        flushSync(() => {
+            closeChatStateCleanUp(dispatch);
+            dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
+            dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+            dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
+        });
+        return true;
+    };
+
+    const cancelledAfterFailure = () => {
+        const restore = cachedChatRestores.get(facadeChatSDK);
+        if (!restore || restore.cancelled || !props) {
+            return !!restore?.cancelled;
+        }
+        // Keep the local error UI for a replacement chat, but never republish a removed chat as a failure.
+        const { status } = readRestoreCache(props);
+        return (status === "reset" || status === "busy") && cancelRestore(status === "busy" ? "busy" : "superseded");
+    };
+
     if (state?.appStates.conversationState === ConversationState.Closed) {
         // Preventive reset to avoid starting chat with previous requestId which could potentially cause problems
         chatSDKStateCleanUp(facadeChatSDK.getChatSDK());
@@ -293,7 +318,8 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                 return !!restore?.cancelled;
             }
             // A rejected cache write protects the next reload, not this tab's pending SDK start.
-            if (!props.contextDataStore && (props.useSessionStorage || !isCookieAllowed())) {
+            const snapshot = readRestoreCache(props);
+            if (snapshot.status === "uncoordinated" || snapshot.status === "unavailable") {
                 return false;
             }
             // After sign-out the old identifiers only invalidate the discarded chat.
@@ -301,12 +327,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             const selected = replacementContext ?? saved?.domainStates.liveChatContext;
             const chatIds = [selected?.chatToken?.chatId, saved?.domainStates.chatToken?.chatId, tokenChatId];
             const reconnectIds = [saved?.appStates.reconnectId, saved && params?.reconnectId, selected?.reconnectId, refreshedReconnectId];
-            if (!selected?.requestId && !chatIds.some(Boolean) && !reconnectIds.some(Boolean)) {
-                return false;
-            }
-            const store = props.contextDataStore ?? defaultClientDataStoreProvider();
-            const snapshot = readStartCache(getWidgetCacheIdfromProps(props), store);
-            const current = snapshot?.state;
+            const current = snapshot.current;
             const context = current?.domainStates?.liveChatContext;
             const chatId = context?.chatToken?.chatId ?? current?.domainStates?.chatToken?.chatId;
             const reconnectId = current?.appStates?.reconnectId;
@@ -314,19 +335,13 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             const sameChat = selected?.requestId && context?.requestId
                 ? selected.requestId === context.requestId
                 : (chatId && chatIds.includes(chatId)) || (reconnectId && reconnectIds.includes(reconnectId));
+            const awaitingReplacement = restore.discarded && !replacementContext && !tokenChatId;
             // A rotated ID alone is ambiguous until setup can compare the token or final context.
-            if (snapshot && (sameChat || (!context?.requestId && !chatId && (!reconnectId || !finalRead)))) {
+            const pendingIdentity = !context?.requestId && !chatId && (!reconnectId || !finalRead);
+            if (snapshot.status === "current" && (awaitingReplacement || sameChat || pendingIdentity)) {
                 return false;
             }
-            restore.ownershipLoss = snapshot ? "superseded" : "busy";
-            restore.cancelled = "sdkCleanupPending";
-            flushSync(() => {
-                closeChatStateCleanUp(dispatch);
-                dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
-                dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
-                dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
-            });
-            return true;
+            return cancelRestore(snapshot.status === "busy" ? "busy" : "superseded");
         };
 
         try {
@@ -394,7 +409,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                     }
                     flushSync(() => dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: replacementContext }));
                 } catch (error) {
-                    if (restore?.cancelled) {
+                    if (cancelledAfterFailure()) {
                         return false;
                     }
                     TelemetryHelper.logSDKEvent(LogLevel.WARN, {
@@ -420,7 +435,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             }
 
         } catch (error) {
-            if (cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+            if (cancelledAfterFailure()) {
                 return false;
             }
             checkContactIdError(error);
@@ -479,7 +494,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         updateTelemetryData(facadeChatSDK, dispatch);
         return true;
     } catch (ex) {
-        if (!cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+        if (!cachedChatRestores.get(facadeChatSDK)?.cancelled && !(isStartChatSuccessful && cancelledAfterFailure())) {
             handleStartChatError(dispatch, facadeChatSDK, props, ex, isStartChatSuccessful);
         }
         return false;
