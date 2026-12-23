@@ -284,34 +284,35 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             });
         }
 
+        const restore = cachedChatRestores.get(facadeChatSDK);
+        const restoreCancelled = () => {
+            if (!restore || restore.cancelled || restore.discarded || !props) {
+                return !!restore?.cancelled;
+            }
+            // A rejected cache write protects the next reload, not this tab's pending SDK start.
+            const selected = restore.saved.domainStates.liveChatContext;
+            if (!selected || (!props.contextDataStore && (props.useSessionStorage || !isCookieAllowed()))) {
+                return false;
+            }
+            const store = props.contextDataStore ?? defaultClientDataStoreProvider();
+            const current = getStateFromCache(getWidgetCacheIdfromProps(props), store)?.domainStates?.liveChatContext;
+            if (!current?.requestId || !selected.requestId || current.requestId === selected.requestId) {
+                return false;
+            }
+            restore.cancelled = "sdkCleanupPending";
+            flushSync(() => {
+                closeChatStateCleanUp(dispatch);
+                dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
+                dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+                dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
+            });
+            return true;
+        };
+
         try {
             // Set custom context params. Returned (not stored module-side) so that concurrent
             // widget instances cannot overwrite each other's custom context.
             const customContextParams = await setCustomContextParams(state, props, selection);
-            const restore = cachedChatRestores.get(facadeChatSDK);
-            const restoreCancelled = () => {
-                if (!restore || restore.cancelled || restore.discarded || !props) {
-                    return !!restore?.cancelled;
-                }
-                // A rejected cache write protects the next reload, not this tab's pending SDK start.
-                const selected = restore.saved.domainStates.liveChatContext;
-                if (!selected || (!props.contextDataStore && (props.useSessionStorage || !isCookieAllowed()))) {
-                    return false;
-                }
-                const store = props.contextDataStore ?? defaultClientDataStoreProvider();
-                const current = getStateFromCache(getWidgetCacheIdfromProps(props), store)?.domainStates?.liveChatContext;
-                if (!current?.requestId || !selected.requestId || current.requestId === selected.requestId) {
-                    return false;
-                }
-                restore.cancelled = "sdkCleanupPending";
-                flushSync(() => {
-                    closeChatStateCleanUp(dispatch);
-                    dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
-                    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
-                    dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
-                });
-                return true;
-            };
             if (restoreCancelled()) {
                 return false;
             }
@@ -441,7 +442,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         if (!persistentChatEnabled && isUndefinedOrEmpty(replacementContext)) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const liveChatContext: any = await facadeChatSDK?.getCurrentLiveChatContext();
-            if (cachedChatRestores.get(facadeChatSDK)?.cancelled) {
+            if (restoreCancelled()) {
                 return false;
             }
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
