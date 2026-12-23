@@ -2,7 +2,9 @@ import { BroadcastEvent, ConversationStage, LogLevel, TelemetryEvent } from "../
 import { Constants, LiveWorkItemState, WidgetLoadTelemetryMessage } from "../../../common/Constants";
 import { TelemetryManager, TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { cachedChatRestores, readStartCache } from "./cachedChatRestore";
+import { chatSDKStateCleanUp, closeChatStateCleanUp } from "./endChat";
 import { checkContactIdError, createTimer, getConversationDetailsCall, getStateFromCache, getWidgetCacheIdfromProps, isNullOrEmptyString, isNullOrUndefined, isUndefinedOrEmpty } from "../../../common/utils";
+import { defaultClientDataStoreProvider, isCookieAllowed } from "../../../common/storage/default/defaultClientDataStoreProvider";
 import { handleChatReconnect, isPersistentEnabled, isReconnectEnabled } from "./reconnectChatHelper";
 import { forceEndChat, handleStartChatError, logStartChatComplete, logWidgetLoadComplete } from "./startChatErrorHandler";
 
@@ -18,7 +20,6 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import type { StartCache } from "./cachedChatRestore";
-import { chatSDKStateCleanUp } from "./endChat";
 import { createAdapter } from "./createAdapter";
 import { createOnNewAdapterActivityHandler } from "../../../plugins/newMessageEventHandler";
 import { createTrackingForFirstMessage } from "../../../firstresponselatency/FirstMessageTrackerFromBot";
@@ -288,7 +289,30 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             // widget instances cannot overwrite each other's custom context.
             const customContextParams = await setCustomContextParams(state, props, selection);
             const restore = cachedChatRestores.get(facadeChatSDK);
-            if (restore?.cancelled) {
+            const restoreCancelled = () => {
+                if (!restore || restore.cancelled || restore.discarded || !props) {
+                    return !!restore?.cancelled;
+                }
+                // A rejected cache write protects the next reload, not this tab's pending SDK start.
+                const selected = restore.saved.domainStates.liveChatContext;
+                if (!selected || (!props.contextDataStore && (props.useSessionStorage || !isCookieAllowed()))) {
+                    return false;
+                }
+                const store = props.contextDataStore ?? defaultClientDataStoreProvider();
+                const current = getStateFromCache(getWidgetCacheIdfromProps(props), store)?.domainStates?.liveChatContext;
+                if (!current?.requestId || !selected.requestId || current.requestId === selected.requestId) {
+                    return false;
+                }
+                restore.cancelled = "sdkCleanupPending";
+                flushSync(() => {
+                    closeChatStateCleanUp(dispatch);
+                    dispatch({ type: LiveChatWidgetActionType.SET_UNREAD_MESSAGE_COUNT, payload: 0 });
+                    dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+                    dispatch({ type: LiveChatWidgetActionType.SET_CONVERSATION_STATE, payload: ConversationState.Closed });
+                });
+                return true;
+            };
+            if (restoreCancelled()) {
                 return false;
             }
             const defaultOptionalParams: StartChatOptionalParams = {
@@ -336,7 +360,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                 await facadeChatSDK.startChat(startChatOptionalParams);
             }
             isStartChatSuccessful = true;
-            if (restore?.cancelled) {
+            if (restoreCancelled()) {
                 return false;
             }
             logStartChatComplete();
@@ -360,12 +384,12 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                 }
             }
             adapter = await createAdapter(facadeChatSDK, props);
-            if (restore?.cancelled) {
+            if (restoreCancelled()) {
                 return false;
             }
             setAdapter(adapter);
             const chatToken = await facadeChatSDK.getChatToken();
-            if (restore?.cancelled) {
+            if (restoreCancelled()) {
                 return false;
             }
             dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: chatToken });
