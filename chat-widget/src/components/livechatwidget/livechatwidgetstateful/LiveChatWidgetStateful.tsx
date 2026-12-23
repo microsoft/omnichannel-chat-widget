@@ -88,7 +88,7 @@ import { handleChatDisconnect } from "../common/chatDisconnectHelper";
 import { initCallingSdk } from "../common/initCallingSdk";
 import { initConfirmationPropsComposer } from "../common/initConfirmationPropsComposer";
 import { initWebChatComposer } from "../common/initWebChatComposer";
-import { chatKeys } from "../../../common/storage/default/chatKeys";
+import { chatKeys, reconcileReconnectEdit } from "../../../common/storage/default/chatKeys";
 import { registerBroadcastServiceForStorage } from "../../../common/storage/default/defaultCacheManager";
 import { setPostChatContextAndLoadSurvey } from "../common/setPostChatContextAndLoadSurvey";
 import { shouldLoadPersistentChatHistory } from "../common/liveChatConfigUtils";
@@ -255,13 +255,16 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             saveRestore.current = message => {
                 try {
                     const raw = store.getData(widgetCacheId);
-                    const current = raw ? chatKeys(JSON.parse(raw))[0] : undefined;
+                    const saved: ILiveChatWidgetContext | undefined = raw ? JSON.parse(raw) : undefined;
+                    const current = chatKeys(saved)[0];
                     const next = chatKeys(message.payload)[0];
                     // Another writer can reset or replace the chat while this tab is restoring it.
-                    if (current !== previous && current !== next) {
+                    const payload = current === previous || current === next ? message.payload :
+                        reconcileReconnectEdit(saved, message.payload, previous);
+                    if (!payload) {
                         return message;
                     }
-                    store.setData(widgetCacheId, JSON.stringify(message.payload));
+                    store.setData(widgetCacheId, JSON.stringify(payload));
                     previous = next;
                 } catch (error) {
                     TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {

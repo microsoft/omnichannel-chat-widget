@@ -2,12 +2,13 @@
 
 import { ChatCacheBusyError, newGuid } from "../../utils";
 import { LogLevel, TelemetryEvent } from "../../telemetry/TelemetryConstants";
+import { chatKeys, reconcileReconnectEdit } from "./chatKeys";
 
 import type { IContextDataStore } from "../../interfaces/IContextDataStore";
+import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { Md5 } from "md5-typescript";
 import { StorageType } from "../../Constants";
 import { TelemetryHelper } from "../../telemetry/TelemetryHelper";
-import { chatKeys } from "./chatKeys";
 import { inMemoryDataStore } from "./defaultInMemoryDataStore";
 
 export const isCookieAllowed = () => {
@@ -57,9 +58,24 @@ const hostSnapshots = new Map<string, ChatSnapshot>();
 let hostWriterId: string | undefined;
 let hostRevision = 0;
 
+const parseCachedJson = <T>(value: string): T | undefined => {
+    try {
+        return JSON.parse(value);
+    } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+            throw error;
+        }
+        TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
+            Event: TelemetryEvent.ClientDataStoreProviderFailed,
+            Description: "Ignoring malformed chat cache JSON."
+        });
+    }
+};
+
 const readSnapshot = (storage: Storage, key: string): ChatSnapshot | undefined => {
     const value = storage.getItem(key);
-    return value ? JSON.parse(value) : undefined;
+    // A corrupt checkpoint is present but unusable. Only a missing key indicates a torn read.
+    return value === null ? undefined : parseCachedJson<ChatSnapshot>(value) ?? { expiry: 0 };
 };
 
 // Either writer can win the payload race. Its snapshot must also retain the other writer's discards.
@@ -141,8 +157,9 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
     }
     if (base && base.expiry >= now && base.revision === undefined && typeof base.data === "string") {
         // Legacy bundles still write the original { data, expiry } envelope.
-        const ids = chatKeys(JSON.parse(base.data));
-        if (!ids.some(id => discardedIds[id])) {
+        const state = parseCachedJson<ILiveChatWidgetContext>(base.data);
+        const ids = chatKeys(state);
+        if (state && !ids.some(id => discardedIds[id])) {
             latest = { ...base, ids, revision: latest?.revision, generation: latest?.generation };
         }
     }
@@ -174,7 +191,7 @@ const saveLegacyChat = (storage: Storage, key: string, data: unknown, expiry: nu
         // published between this read and the base write, unlike an unversioned entry.
         const discards = mergeDiscards(now, cached, { discardedIds, expiry });
         const fallback = { revision: 0, discardedIds: Object.keys(discards).length ? discards : undefined };
-        const ids = cached.ids ?? (typeof cached.data === "string" ? chatKeys(JSON.parse(cached.data)) : []);
+        const ids = cached.ids ?? (typeof cached.data === "string" ? chatKeys(parseCachedJson(cached.data)) : []);
         if (replacement?.ids.some(id => discards[id])) {
             return;
         }
@@ -212,7 +229,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
         setData: (key, data, update) => {
             const hostRetry = update?.retry?.hostWriterId ? update.retry : undefined;
             const sessionRetry = update?.retry?.sessionWriterId ? update.retry : undefined;
-            const chat = update && (hostRetry || sessionRetry) ? { ...update, retry: undefined } : update;
+            const chat = update && { ...update, retry: hostRetry || sessionRetry ? undefined : update.retry };
             let committed = false;
             let suppressRetry = false;
             let pending: CheckpointRetry | undefined;
@@ -321,10 +338,17 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 }
                 // Do not let an old tab restore a discarded chat or a delayed reset clear a newer chat.
                 const currentIds = current?.ids ?? ((shared || chat?.discardedIds?.length) && typeof current?.data === "string"
-                    ? chatKeys(JSON.parse(current.data)) : []);
+                    ? chatKeys(parseCachedJson(current.data)) : []);
+                let enrichedData: string | undefined;
                 if (storage && shared && chat.previousChatId && currentIds.length &&
                     currentIds[0] !== chat.previousChatId && currentIds[0] !== chat.ids[0]) {
-                    return true;
+                    const edit = typeof current?.data === "string" && typeof data === "string" &&
+                        reconcileReconnectEdit(parseCachedJson(current.data), parseCachedJson(data), chat.previousChatId);
+                    if (!edit) {
+                        return true;
+                    }
+                    enrichedData = JSON.stringify(edit);
+                    chat.ids = chatKeys(edit);
                 }
                 const delayedReset = current && chat?.discardedIds?.length && !chat.ids.length && currentIds.length &&
                     !currentIds.some(id => chat.discardedIds?.includes(id));
@@ -382,7 +406,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                                 (!chat.ids.length && !newDiscards.length)) {
                                 throw error;
                             }
-                            const retry = saveLegacyChat(storage, key, data, expiry, discardedIds,
+                            const retry = saveLegacyChat(storage, key, enrichedData ?? data, expiry, discardedIds,
                                 chat.ids.length ? { previous: current, ids: chat.ids } : undefined);
                             return retry ? dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } }) : true;
                         }
@@ -428,7 +452,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         replacesChat: delayedReset ? current.replacesChat : replacesChat || undefined,
                         revision: shared ? revision + (delayedReset ? 0 : 1) : undefined
                     };
-                    const item = { data: delayedReset ? current.data : data, ...metadata };
+                    const item = { data: delayedReset ? current.data : enrichedData ?? data, ...metadata };
                     const strItem = JSON.stringify(item);
                     const checkpoint = `${key}:checkpoint:${id}`;
                     // Reserve a live generation until the refreshed base is visible. Never
@@ -493,8 +517,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             const retry = { revision: 1, expiry: snapshot.expiry };
                             return dataStoreProvider.setData(key, data, { ...chat, retry: { snapshot: retry } });
                         }
-                        // Only a delayed cleanup saves a different payload from the broadcast.
-                        pending = { id, snapshot: delayedReset ? item : metadata };
+                        // A cleanup or enriched edit can differ from the broadcast payload.
+                        pending = { id, snapshot: delayedReset || enrichedData ? item : metadata };
                         storage.setItem(checkpoint, strItem);
                     }
                     if (shared) {

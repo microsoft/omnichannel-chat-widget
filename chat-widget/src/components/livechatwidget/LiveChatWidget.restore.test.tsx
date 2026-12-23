@@ -9,6 +9,7 @@ import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
 import { defaultInternalTelemetryData } from "../../common/telemetry/defaultConfigs/defaultTelemetryInternalData";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
 import { defaultCacheManager, registerBroadcastServiceForStorage } from "../../common/storage/default/defaultCacheManager";
+import { chatKeys } from "../../common/storage/default/chatKeys";
 import { ChatCacheBusyError, getWidgetCacheIdfromProps, getWidgetEndChatEventName } from "../../common/utils";
 import { ConversationState } from "../../contexts/common/ConversationState";
 import { getLiveChatWidgetContextInitialState } from "../../contexts/common/LiveChatWidgetContextInitialState";
@@ -201,6 +202,116 @@ describe("cached chat restore on reload", () => {
         });
         expect(read().domainStates.customContext).toEqual(customContext);
         expect(read().appStates).toMatchObject({ conversationState: ConversationState.Active, isMinimized: true });
+    });
+
+    it.each([
+        { supplied: false, replace: false }, { supplied: false, replace: true },
+        { supplied: true, replace: false }, { supplied: true, replace: true }
+    ])("persists pending reconnect edits after another tab adds a token (%j)", async ({ supplied, replace }) => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, undefined, {
+            widgetId: `enriched-edit-${supplied}-${replace}`, popoutReconnectId: "R"
+        });
+        const widgetProps = { ...props, contextDataStore: supplied ? defaultClientDataStoreProvider(30) : undefined };
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        const widget = render(<LiveChatWidget {...widgetProps} />);
+        await waitFor(() => expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ reconnectId: "R" })));
+        const other = read();
+        other.domainStates.chatToken = liveChatContext.chatToken;
+        if (replace) {
+            other.domainStates.liveChatContext = { requestId: "other", chatToken: { chatId: "other-token" } };
+            other.domainStates.chatToken = other.domainStates.liveChatContext.chatToken;
+        }
+        if (widgetProps.contextDataStore) {
+            widgetProps.contextDataStore.setData(key, JSON.stringify(other));
+        } else {
+            registerBroadcastServiceForStorage(key, 30, StorageType.localStorage)({ eventName: key, payload: other });
+        }
+        const customContext = { contextVariables: { topic: "order" } };
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SetCustomContext, payload: customContext }));
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } }));
+        const verify = () => {
+            const current = read();
+            expect(current.domainStates.customContext).toEqual(replace ? other.domainStates.customContext : customContext);
+            expect(current.appStates.isMinimized).toBe(replace ? other.appStates.isMinimized : true);
+            expect(current.domainStates.chatToken).toEqual(other.domainStates.chatToken);
+            expect(current.domainStates.liveChatContext).toEqual(other.domainStates.liveChatContext);
+        };
+        verify();
+        widget.unmount();
+        sdk.startChat.mockClear();
+        await act(async () => { render(<LiveChatWidget {...widgetProps} />); });
+        expect(sdk.startChat).toHaveBeenCalledTimes(1);
+        expect(sdk.getConversationDetails).toHaveBeenLastCalledWith(replace ? { liveChatContext: other.domainStates.liveChatContext } : {});
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ reconnectId: "R" }));
+        verify();
+    });
+
+    it.each([false, true])("checks the request before accepting a reconnect edit with a matching token (replacement: %s)", replace => {
+        const { key, read } = setup(false, ConversationState.Active, undefined, { widgetId: `enriched-request-${replace}`, popoutReconnectId: "R" });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const prior = read();
+        const enriched = read();
+        enriched.domainStates.chatToken = liveChatContext.chatToken;
+        if (replace) {
+            enriched.domainStates.liveChatContext = { ...liveChatContext, requestId: "other" };
+        }
+        save({ eventName: key, payload: enriched });
+        const edit = read();
+        edit.domainStates.liveChatContext = liveChatContext;
+        edit.appStates.isMinimized = true;
+        save({ eventName: key, payload: edit, previousChatId: chatKeys(prior)[0] });
+        expect(read().domainStates.liveChatContext).toEqual(replace ? enriched.domainStates.liveChatContext : liveChatContext);
+        expect(read().appStates.isMinimized).toBe(replace ? enriched.appStates.isMinimized : true);
+    });
+
+    it("keeps the enriched token when quota forces a legacy reconnect edit", () => {
+        const { key, read } = setup(false, ConversationState.Active, undefined, { widgetId: "legacy-edit", popoutReconnectId: "R" });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const edit = read();
+        const enriched = read();
+        enriched.domainStates.chatToken = liveChatContext.chatToken;
+        defaultClientDataStoreProvider(30).setData(key, JSON.stringify(enriched));
+        const write = Storage.prototype.setItem;
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (name.startsWith(`${key}:generation:`)) {
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            }
+            write.call(this, name, value);
+        });
+        edit.appStates.isMinimized = true;
+        save({ eventName: key, payload: edit, previousChatId: chatKeys(edit)[0] });
+        expect(read().appStates.isMinimized).toBe(true);
+        expect(read().domainStates.chatToken).toEqual(liveChatContext.chatToken);
+    });
+
+    it.each(["envelope", "legacy data", "checkpoint"])("restores the next valid save after malformed %s JSON", async part => {
+        const { key, sdk, props, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `malformed-${part}` });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const valid = read();
+        if (part === "checkpoint") {
+            localStorage.setItem(`${key}:checkpoint:broken`, "{");
+        } else {
+            localStorage.setItem(key, part === "envelope" ? "{" : JSON.stringify({ data: "{", expiry: Date.now() + 60000 }));
+        }
+        valid.appStates.isMinimized = true;
+        save({ eventName: key, payload: valid });
+        expect(read().appStates.isMinimized).toBe(true);
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+    });
+
+    it.each(["replacement", "reset"])("uses a valid %s checkpoint despite a malformed base", phase => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `malformed-base-${phase}` });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const old = read();
+        const next = read();
+        next.domainStates.liveChatContext = phase === "replacement" ? { requestId: "new" } : undefined;
+        next.appStates.conversationState = phase === "replacement" ? ConversationState.Active : ConversationState.Closed;
+        save({ eventName: key, payload: next }, old);
+        localStorage.setItem(key, "{");
+        save({ eventName: key, payload: old, previousChatId: chatKeys(old)[0] });
+        expect(defaultClientDataStoreProvider(30).getData(key)).toBe(JSON.stringify(next));
     });
 
     it.each(["unchanged", "empty", "updated", "removed", "expired", "another tab"])("orders a failed session storage retry (%s)", phase => {
