@@ -34,6 +34,7 @@ interface ChatSnapshot {
     ids?: string[];
     generation?: string;
     generationOrder?: number;
+    replacedChatId?: string;
     revision?: number;
     replacesChat?: boolean;
     requiresBase?: boolean;
@@ -195,11 +196,15 @@ const readSharedChat = (storage: Storage, key: string, now: number, removedExpir
         }
     }
     if (base && base.expiry >= now && base.revision === undefined && typeof base.data === "string") {
-        // Legacy bundles still write the original { data, expiry } envelope.
+        // Legacy writes have no generation. Reject the previous chat, not an
+        // edit to the replacement or a new chat started by the legacy bundle.
         const state = parseCachedJson<ILiveChatWidgetContext>(base.data);
         const ids = chatKeys(state);
-        if (state && !discarded(ids, base.data, discardedIds)) {
-            latest = { ...base, ids, revision: latest?.revision, generation: latest?.generation, generationOrder: latest?.generationOrder };
+        if (state && !(latest?.replacedChatId && ids[0] === latest.replacedChatId) && !discarded(ids, base.data, discardedIds)) {
+            latest = {
+                ...base, ids, revision: latest?.revision, generation: latest?.generation,
+                generationOrder: latest?.generationOrder, replacedChatId: latest?.replacedChatId
+            };
         }
     }
     return { keys, generations, orphaned, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
@@ -529,6 +534,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         ...snapshot,
                         generation,
                         generationOrder: replacesChat ? (cached?.generationOrder ?? 0) + 1 : cached?.generationOrder,
+                        replacedChatId: replacesChat ? currentIds[0] : current?.replacedChatId,
                         requiresBase: shared || undefined,
                         // A delayed cleanup adds markers without changing the payload's ordering.
                         replacesChat: delayedReset ? current.replacesChat : replacesChat || undefined,

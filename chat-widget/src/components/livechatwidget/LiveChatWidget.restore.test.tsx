@@ -2788,6 +2788,32 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates.isMinimized).toBe(true);
     });
 
+    it.each(["previous", "current", "new"])("selects the correct chat after a legacy edit to the %s chat", async phase => {
+        const { key, read, sdk, props } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `legacy-edit-${phase}` });
+        const a = read();
+        const b = read();
+        b.domainStates.liveChatContext = { requestId: "B" };
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        save({ eventName: key, payload: b });
+        b.appStates.isMinimized = true;
+        save({ eventName: key, payload: b });
+
+        const legacy = phase === "previous" ? a : read();
+        if (phase === "new") {
+            legacy.domainStates.liveChatContext = { requestId: "C" };
+        }
+        legacy.appStates.unreadMessageCount++;
+        localStorage.setItem(key, JSON.stringify({ data: JSON.stringify(legacy), expiry: Date.now() + 60000 }));
+
+        const expected = phase === "previous" ? b : legacy;
+        const restored = read();
+        expect(restored.domainStates.liveChatContext).toEqual(expected.domainStates.liveChatContext);
+        expect(restored.appStates.unreadMessageCount).toBe(expected.appStates.unreadMessageCount);
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: expected.domainStates.liveChatContext }));
+    });
+
     it("ignores an expired legacy base over a live replacement checkpoint", () => {
         const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "legacy-expired" });
         const old = read();
