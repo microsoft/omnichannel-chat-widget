@@ -387,21 +387,43 @@ export const getWidgetEndChatEventName = (orgId: string, widgetId: string, widge
     return `${BroadcastEvent.ChatEnded}_${orgId}_${widgetId}`;
 };
 
+export class ChatCacheReadError extends Error {}
+export class ChatCacheBusyError extends ChatCacheReadError {}
+
+// Keep provider errors outside the parse guard. A store can itself throw SyntaxError.
+export const parseCachedJson = <T>(value: string): T | undefined => {
+    try {
+        return JSON.parse(value);
+    } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+            throw error;
+        }
+        TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
+            Event: TelemetryEvent.ClientDataStoreProviderFailed,
+            Description: "Ignoring malformed chat cache JSON."
+        });
+    }
+};
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const getStateFromCache = (widgetCacheId: string): any => {
+export const getStateFromCache = (widgetCacheId: string, store = DataStoreManager.clientDataStore, defer?: "busy" | "required"): any => {
     // Getting updated state from cache
     try {
-        if (DataStoreManager.clientDataStore) {
-            const widgetStateEventName = widgetCacheId;
-            const widgetStateFromCache = DataStoreManager.clientDataStore?.getData(widgetStateEventName);
-            const persistedState = widgetStateFromCache ? JSON.parse(widgetStateFromCache) : undefined;
-            return persistedState;
+        if (store) {
+            const widgetStateFromCache = store.getData(widgetCacheId);
+            return widgetStateFromCache ? parseCachedJson(widgetStateFromCache) ?? null : undefined;
         } else {
             return null;
         }
     }
     catch (error) {
+        if (defer && error instanceof ChatCacheBusyError) {
+            throw error;
+        }
         console.log(error);
+        if (defer === "required") {
+            throw new ChatCacheReadError("Unable to read the chat cache.");
+        }
         return null;
     }
 };

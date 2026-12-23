@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { ConversationMode } from "../../../common/Constants";
+import { ConversationMode, WidgetLoadCustomErrorString } from "../../../common/Constants";
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { executeReducer } from "../../../contexts/createReducer";
+import { handleStartChatError } from "./startChatErrorHandler";
 import { isReconnectTriggered } from "./reconnectChatHelper";
 
 jest.mock("../../../contexts/createReducer", () => ({
@@ -101,6 +102,15 @@ describe("isReconnectTriggered", () => {
 
         expect(mockInitStartChat).not.toHaveBeenCalled();
         expect(triggered).toBe(false);
+    });
+
+    it("reports and propagates authentication failure for a live reconnect", async () => {
+        const error = new Error(WidgetLoadCustomErrorString.AuthenticationFailedErrorString);
+        mockFacadeChatSDK.getChatReconnectContext.mockRejectedValueOnce(error);
+
+        await expect(isReconnectTriggered(mockFacadeChatSDK, props, mockDispatch, mockSetAdapter, mockInitStartChat, state)).rejects.toBe(error);
+        expect(handleStartChatError).toHaveBeenCalledTimes(1);
+        expect(mockInitStartChat).not.toHaveBeenCalled();
     });
 
     it("should not try to reconnect when reconnect is disabled", async () => {

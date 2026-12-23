@@ -1,5 +1,5 @@
 import { ConfirmationState, Constants, ConversationEndEntity, StorageType } from "../../common/Constants";
-import { getWidgetCacheIdfromProps, isNullOrUndefined } from "../../common/utils";
+import { getStateFromCache, getWidgetCacheIdfromProps, isNullOrUndefined } from "../../common/utils";
 
 import { ConversationState } from "./ConversationState";
 import { ILiveChatWidgetContext } from "./ILiveChatWidgetContext";
@@ -18,10 +18,10 @@ export const getLiveChatWidgetContextInitialState = (props: ILiveChatWidgetProps
     const widgetCacheId = getWidgetCacheIdfromProps(props);
     const cacheTtlInMins = props?.controlProps?.cacheTtlInMins ?? Constants.CacheTtlInMinutes;
     const storageType = props?.useSessionStorage === true ? StorageType.sessionStorage : StorageType.localStorage;
-    const initialState = defaultClientDataStoreProvider(cacheTtlInMins, storageType).getData(widgetCacheId);
+    const store = props.contextDataStore ?? defaultClientDataStoreProvider(cacheTtlInMins, storageType);
+    const initialStateFromCache: ILiveChatWidgetContext = getStateFromCache(widgetCacheId, store, "required");
 
-    if (!isNullOrUndefined(initialState)) {
-        const initialStateFromCache: ILiveChatWidgetContext = JSON.parse(initialState);
+    if (!isNullOrUndefined(initialStateFromCache)) {
         const outsideOperatingHours = isOutsideOperatingHours();
 
         /*

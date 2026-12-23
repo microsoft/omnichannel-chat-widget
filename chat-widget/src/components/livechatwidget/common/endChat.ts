@@ -20,6 +20,7 @@ import { StyleOptions } from "botframework-webchat";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { TelemetryManager } from "../../../common/telemetry/TelemetryManager";
 import { WebChatStoreLoader } from "../../webchatcontainerstateful/webchatcontroller/WebChatStoreLoader";
+import { cachedChatRestores } from "./cachedChatRestore";
 import { defaultWebChatContainerStatefulProps } from "../../webchatcontainerstateful/common/defaultProps/defaultWebChatContainerStatefulProps";
 import { executeReducer } from "../../../contexts/createReducer";
 import { isPersistentEnabled } from "./reconnectChatHelper";
@@ -142,7 +143,16 @@ const prepareEndChat = async (props: ILiveChatWidgetProps, facadeChatSDK: Facade
 const endChat = async (props: ILiveChatWidgetProps, facadeChatSDK: any, state: ILiveChatWidgetContext, dispatch: Dispatch<ILiveChatWidgetAction>, setAdapter: any, setWebChatStyles: any, adapter: any,
     skipEndChatSDK?: boolean, skipCloseChat?: boolean, postMessageToOtherTab?: boolean) => {
 
-    if (!skipEndChatSDK && facadeChatSDK?.getChatSDK()?.conversation) {
+    const endSdkChat = !skipEndChatSDK && !!facadeChatSDK?.getChatSDK()?.conversation;
+    // Post-chat keeps the widget open, but the restore must stop before the first SDK await.
+    const restore = cachedChatRestores.get(facadeChatSDK);
+    if (restore && endSdkChat) {
+        restore.cancelled = "sdkCleanupHandled";
+    } else if (restore && (!skipEndChatSDK || !skipCloseChat)) {
+        restore.cancelled ??= "sdkCleanupPending";
+    }
+
+    if (endSdkChat) {
         const inMemoryState = executeReducer(state, { type: LiveChatWidgetActionType.GET_IN_MEMORY_STATE, payload: null });
         let isSessionEnded = inMemoryState?.appStates?.chatDisconnectEventReceived;
         if (!isSessionEnded) {
