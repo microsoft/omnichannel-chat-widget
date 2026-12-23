@@ -20,7 +20,7 @@ export interface StartCache {
 // An empty cache permits a fresh start. A busy cache cannot establish ownership.
 export const readStartCache = (key: string, store?: IContextDataStore): StartCache | undefined => {
     try {
-        return { key, state: getStateFromCache(key, store, true) };
+        return { key, state: getStateFromCache(key, store, "busy") };
     } catch (error) {
         if (!(error instanceof ChatCacheBusyError)) {
             throw error;

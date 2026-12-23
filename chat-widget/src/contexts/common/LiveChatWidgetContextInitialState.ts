@@ -19,7 +19,7 @@ export const getLiveChatWidgetContextInitialState = (props: ILiveChatWidgetProps
     const cacheTtlInMins = props?.controlProps?.cacheTtlInMins ?? Constants.CacheTtlInMinutes;
     const storageType = props?.useSessionStorage === true ? StorageType.sessionStorage : StorageType.localStorage;
     const store = props.contextDataStore ?? defaultClientDataStoreProvider(cacheTtlInMins, storageType);
-    const initialStateFromCache: ILiveChatWidgetContext = getStateFromCache(widgetCacheId, store, true);
+    const initialStateFromCache: ILiveChatWidgetContext = getStateFromCache(widgetCacheId, store, "initial");
 
     if (!isNullOrUndefined(initialStateFromCache)) {
         const outsideOperatingHours = isOutsideOperatingHours();

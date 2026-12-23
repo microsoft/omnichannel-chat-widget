@@ -9,7 +9,7 @@ import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
 import { defaultInternalTelemetryData } from "../../common/telemetry/defaultConfigs/defaultTelemetryInternalData";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
 import { defaultCacheManager, registerBroadcastServiceForStorage } from "../../common/storage/default/defaultCacheManager";
-import { getWidgetCacheIdfromProps, getWidgetEndChatEventName } from "../../common/utils";
+import { ChatCacheBusyError, getWidgetCacheIdfromProps, getWidgetEndChatEventName } from "../../common/utils";
 import { ConversationState } from "../../contexts/common/ConversationState";
 import { getLiveChatWidgetContextInitialState } from "../../contexts/common/LiveChatWidgetContextInitialState";
 import LiveChatWidget from "./LiveChatWidget";
@@ -248,6 +248,112 @@ describe("cached chat restore on reload", () => {
         const delayed = save({ eventName: key, payload: { domainStates: { liveChatContext } } });
         BroadcastService.getAnyMessage().next(delayed);
         expect(sessionStorage.getItem(key)).toBeNull();
+    });
+
+    it.each(["busy", "unavailable", "reservation"].flatMap(failure =>
+        ["remove", "close", "replace"].map(action => ({ failure, action }))
+    ))("does not replay a shared write without a safe base ($failure, $action)", async ({ failure, action }) => {
+        const { sdk, key, props, read } = setup(false, ConversationState.Active, liveChatContext, {
+            widgetId: `unreadable-${failure}-${action}`
+        });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const other = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const store = defaultClientDataStoreProvider(30);
+        const active = read();
+        save({ eventName: key, payload: active });
+        const update = read();
+        update.appStates.isMinimized = true;
+        const get = Storage.prototype.getItem;
+        let failures = 0;
+        const contention = failure === "busy" ? rotateCheckpoints(key, active, 3, "same") : undefined;
+        const spy = contention?.spy ?? jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
+            if (failure === "reservation" ? name.startsWith(`${key}:writer:`) : name === key) {
+                failures++;
+                throw new DOMException("Storage unavailable", "SecurityError");
+            }
+            return get.call(this, name);
+        });
+        const delayed = save({ eventName: key, payload: update });
+        spy.mockRestore();
+        expect(contention?.count() ?? failures).toBe(contention ? 3 : 1);
+        expect(Object.keys(localStorage).some(name => name.startsWith(`${key}:writer:`))).toBe(false);
+        expect(read().appStates.isMinimized).not.toBe(true);
+
+        const next = read();
+        if (action === "remove") {
+            store.removeData(key);
+        } else {
+            next.domainStates.liveChatContext = action === "replace" ? { requestId: "other", chatToken: { chatId: "other-chat" } } : undefined;
+            next.appStates.conversationState = action === "replace" ? ConversationState.Active : ConversationState.Closed;
+            other({ eventName: key, payload: next });
+        }
+        const expected = store.getData(key);
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(store.getData(key)).toBe(expected);
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        if (action === "replace") {
+            expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: next.domainStates.liveChatContext }));
+        } else {
+            expect(sdk.getConversationDetails).not.toHaveBeenCalled();
+            expect(sdk.startChat).not.toHaveBeenCalled();
+        }
+    });
+
+    it.each(["busy", "unavailable", "reservation", "known"])("guards a retry after the generation recheck fails (%s)", failure => {
+        const key = `unverified-generation-${failure}`;
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const store = defaultClientDataStoreProvider(30);
+        const event = { eventName: key, payload: { domainStates: { liveChatContext }, appStates: { conversationState: ConversationState.Active } } };
+        if (failure === "known") {
+            save({ eventName: key, payload: { ...event.payload, domainStates: { liveChatContext: { requestId: "prior" } } } });
+        }
+        const get = Storage.prototype.getItem;
+        let reads = 0;
+        const spy = jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
+            if ((failure === "reservation" ? name.startsWith(`${key}:writer:`) : name === key) && ++reads === 2) {
+                throw failure === "busy" ? new ChatCacheBusyError() : new DOMException("Storage unavailable", "SecurityError");
+            }
+            return get.call(this, name);
+        });
+        const delayed = save(event);
+        spy.mockRestore();
+        expect(reads).toBe(2);
+        if (failure !== "known") {
+            store.removeData(key);
+        }
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(store.getData(key)).toBe(failure === "known" ? JSON.stringify(event.payload) : undefined);
+    });
+
+    it("does not repeat an unverified write when storage also rejects writer cleanup", () => {
+        const key = "unverified-cleanup";
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const store = defaultClientDataStoreProvider(30);
+        const unavailable = () => { throw new DOMException("Storage unavailable", "SecurityError"); };
+        jest.spyOn(Storage.prototype, "getItem").mockImplementationOnce(unavailable);
+        jest.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(unavailable);
+        const delayed = save({ eventName: key, payload: { domainStates: { liveChatContext } } });
+        store.removeData(key);
+        BroadcastService.getAnyMessage().next(delayed);
+        expect(store.getData(key)).toBeUndefined();
+    });
+
+    it.each(["remove", "replace"])("does not replay a rejected chat after discard markers are removed (%s)", action => {
+        const { key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `discarded-retry-${action}` });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const store = defaultClientDataStoreProvider(30);
+        const active = read();
+        save({ eventName: key, payload: active });
+        save({ eventName: key, payload: { domainStates: {}, appStates: { conversationState: ConversationState.Closed } } }, active);
+        const stale = save({ eventName: key, payload: active });
+        store.removeData(key);
+        if (action === "replace") {
+            save({ eventName: key, payload: { ...active, domainStates: { liveChatContext: { requestId: "new" } } } });
+        }
+        const expected = store.getData(key);
+        BroadcastService.getAnyMessage().next(stale);
+        expect(store.getData(key)).toBe(expected);
     });
 
     it.each(["removeItem", "clear", "setItem"])("respects native sessionStorage.%s after a failed restore write", operation => {
@@ -2322,6 +2428,33 @@ describe("cached chat restore on reload", () => {
         await act(async () => { fireEvent.click(widget.getByText("Start")); });
         expect(log).toHaveBeenCalledWith(error);
         expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+    });
+
+    it.each([
+        new DOMException("Storage unavailable", "SecurityError"), new Error("Temporary read failure")
+    ])("does not publish Closed when the initial shared cache read fails once ($name)", async error => {
+        const { sdk, key, props, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `initial-read-${error.name}` });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        save({ eventName: key, payload: read() });
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        const get = Storage.prototype.getItem;
+        const spy = jest.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
+            if (name === key) {
+                spy.mockRestore();
+                throw error;
+            }
+            return get.call(this, name);
+        });
+        jest.useFakeTimers();
+        try {
+            render(<LiveChatWidget {...props} />);
+            expect(read().domainStates.liveChatContext).toEqual(liveChatContext);
+            await act(async () => { jest.advanceTimersByTime(50); });
+            expect(sdk.startChat).toHaveBeenCalledTimes(1);
+            expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it.each(["stable", "removed", "busy"])("defers initialization across repeated checkpoint rotations (%s)", async phase => {

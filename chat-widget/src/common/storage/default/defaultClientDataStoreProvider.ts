@@ -221,7 +221,16 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             let writer: string | undefined;
             const releaseWriter = () => {
                 if (writer) {
-                    localStorage.removeItem(writer);
+                    try {
+                        localStorage.removeItem(writer);
+                    } catch (error) {
+                        // Cleanup must not replace the guarded retry result with an untagged retry.
+                        TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
+                            Event: TelemetryEvent.ClientDataStoreProviderFailed,
+                            ExceptionDetails: error,
+                            Description: "Unable to release a chat cache write reservation."
+                        });
+                    }
                     writer = undefined;
                 }
             };
@@ -266,13 +275,13 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 // Cleanup that started before the announcement can already own the
                 // expired generation. Select a live one now, but keep the original TTL.
                 const now = writer ? Date.now() : started;
-                // A failed session read cannot establish a safe base for a later retry.
-                suppressRetry = !!(storage && storageType === StorageType.sessionStorage && chat && !sessionEcho);
+                // Until the retry has a base, broadcast delivery would repeat the write as a new update.
+                suppressRetry = !!(storage && chat && !sessionEcho);
                 const { keys, generations, cached } = storage && shared ? readSharedChat(storage, key, now) : {
                     keys: [], generations: [],
                     cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
                 };
-                if (suppressRetry) {
+                if (suppressRetry && !shared) {
                     sessionWrite = { expiry, base: cached };
                     suppressRetry = false;
                 }
@@ -320,12 +329,10 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const delayedReset = current && chat?.discardedIds?.length && !chat.ids.length && currentIds.length &&
                     !currentIds.some(id => chat.discardedIds?.includes(id));
                 const discardedIds = mergeDiscards(now, cached);
-                if (chat?.ids.some(id => discardedIds[id])) {
-                    return false;
-                }
                 const newDiscards = chat?.discardedIds?.filter(id => !discardedIds[id]) ?? [];
-                if (delayedReset && !newDiscards.length) {
-                    return false;
+                if (chat?.ids.some(id => discardedIds[id]) || (delayedReset && !newDiscards.length)) {
+                    // A shared rejection is final even if removal clears the discard markers before delivery.
+                    return !!(storage && shared);
                 }
                 for (const id of newDiscards) {
                     discardedIds[id] = started + ttlInMs;
@@ -359,6 +366,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             legacyExpiry: legacyBase?.expiry,
                             snapshot: { generation, revision: revision + 1, expiry: snapshot.expiry }
                         };
+                        suppressRetry = false;
                     }
                     // A reconnect can gain a token or request ID without changing chats.
                     const replacesChat = shared && currentIds.length && chat.ids.length && !chat.ids.some(id => currentIds.includes(id));
@@ -381,16 +389,19 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         // Removal cannot retire a generation that did not exist yet. Recheck
                         // the original entry after registration, before publishing either copy.
                         let latest: ChatSnapshot | undefined;
+                        let registered: boolean;
                         try {
                             latest = readSharedChat(storage, key, now).cached;
+                            registered = !!writer && storage.getItem(writer) !== null;
                         } catch (error) {
+                            // An empty original slot cannot distinguish an intervening removal.
+                            suppressRetry = !cached;
                             storage.removeItem(marker);
                             throw error;
                         }
                         const legacyChanged = !cached?.generation && (latest?.data !== cached?.data || latest?.expiry !== cached?.expiry);
                         // Expiry can clear the old entry during registration. Explicit
                         // removal also clears the writer, even before the new marker exists.
-                        const registered = writer && storage.getItem(writer) !== null;
                         releaseWriter();
                         const expiredRefresh = registered && !latest && !current && cached?.ids?.some(id => chat.ids.includes(id));
                         if (!expiredRefresh && (latest?.generation !== cached?.generation || legacyChanged)) {

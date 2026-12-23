@@ -1,4 +1,4 @@
-import { ChatCacheBusyError, getWidgetCacheIdfromProps, isNullOrUndefined } from "../../common/utils";
+import { ChatCacheReadError, getWidgetCacheIdfromProps, isNullOrUndefined } from "../../common/utils";
 import React, { Dispatch, useCallback, useEffect, useReducer, useState } from "react";
 
 import { ChatAdapterStore } from "../../contexts/ChatAdapterStore";
@@ -23,7 +23,7 @@ const initialState = (props: ILiveChatWidgetProps) => {
     try {
         return getLiveChatWidgetContextInitialState(props);
     } catch (error) {
-        if (error instanceof ChatCacheBusyError) {
+        if (error instanceof ChatCacheReadError) {
             return undefined;
         }
         throw error;
