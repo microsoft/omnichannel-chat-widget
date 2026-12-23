@@ -154,7 +154,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const lastLWICheckTimeRef = useRef<number>(0);
     const callInProgress = useRef<boolean>(false);
     const saveRestore = useRef<ReturnType<typeof registerBroadcastServiceForStorage>>();
-    const pendingRestoreEvent = useRef<ICustomEvent>();
+    const pendingRestoreEvent = useRef<ICustomEvent | null>();
     const lastPublishedChat = useRef<ILiveChatWidgetContext>();
     const invalidatedChatIds = useRef<string[]>();
     let optionalParams: StartChatOptionalParams;
@@ -850,15 +850,19 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             payload
         };
         if (!relay && saveRestore.current && (restore || props.contextDataStore)) {
-            return saveRestore.current(message, restore?.discarded ? saved : undefined, restore?.discardedReconnectId);
+            // Keep the original IDs as well as the last published IDs when a restore stops after an ID refresh.
+            const discarded = restore?.ownershipLoss === "superseded" ? restore.saved : restore?.discarded ? saved : undefined;
+            return saveRestore.current(message, discarded, restore?.discardedReconnectId);
         }
         return message;
     };
 
     // Legacy React roots defer passive effects even after flushSync. Save before the next SDK call.
     useLayoutEffect(() => {
-        if (cachedChatRestores.has(facadeChatSDK) && saveRestore.current) {
-            pendingRestoreEvent.current = prepareWidgetStateChange();
+        const restore = cachedChatRestores.get(facadeChatSDK);
+        if (restore && saveRestore.current) {
+            // Without a stable read, close locally without publishing a reset for a possibly valid chat.
+            pendingRestoreEvent.current = restore.ownershipLoss === "busy" ? null : prepareWidgetStateChange();
         }
     }, [state]);
 
@@ -882,7 +886,9 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             };
         }*/
 
-        BroadcastService.postMessage(pendingRestoreEvent.current ?? prepareWidgetStateChange());
+        if (pendingRestoreEvent.current !== null) {
+            BroadcastService.postMessage(pendingRestoreEvent.current ?? prepareWidgetStateChange());
+        }
         pendingRestoreEvent.current = undefined;
     }, [state]);
 

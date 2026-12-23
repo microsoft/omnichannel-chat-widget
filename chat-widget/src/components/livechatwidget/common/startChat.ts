@@ -16,6 +16,7 @@ import { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
 import { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
 import { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
+import type LiveChatContext from "@microsoft/omnichannel-chat-sdk/lib/core/LiveChatContext";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/StartChatOptionalParams";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
@@ -246,7 +247,8 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     let isStartChatSuccessful = false;
     let adapter: Awaited<ReturnType<typeof createAdapter>>;
     let reconnectDiscarded = false;
-    let replacementContext: object | undefined;
+    let replacementContext: Partial<LiveChatContext> | undefined;
+    let tokenChatId: string | undefined;
     const persistentChatEnabled = isPersistentChatEnabled(state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode);
 
     if (state?.appStates.conversationState === ConversationState.Closed) {
@@ -285,20 +287,38 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         }
 
         const restore = cachedChatRestores.get(facadeChatSDK);
-        const restoreCancelled = () => {
-            if (!restore || restore.cancelled || restore.discarded || !props) {
+        const needsFinalContext = () => !persistentChatEnabled && (!persistedState || reconnectDiscarded) && isUndefinedOrEmpty(replacementContext);
+        const restoreCancelled = (finalRead = false, refreshedReconnectId?: string) => {
+            if (!restore || restore.cancelled || !props) {
                 return !!restore?.cancelled;
             }
             // A rejected cache write protects the next reload, not this tab's pending SDK start.
-            const selected = restore.saved.domainStates.liveChatContext;
-            if (!selected || (!props.contextDataStore && (props.useSessionStorage || !isCookieAllowed()))) {
+            if (!props.contextDataStore && (props.useSessionStorage || !isCookieAllowed())) {
+                return false;
+            }
+            // After sign-out the old identifiers only invalidate the discarded chat.
+            const saved = restore.discarded ? undefined : restore.saved;
+            const selected = replacementContext ?? saved?.domainStates.liveChatContext;
+            const chatIds = [selected?.chatToken?.chatId, saved?.domainStates.chatToken?.chatId, tokenChatId];
+            const reconnectIds = [saved?.appStates.reconnectId, saved && params?.reconnectId, selected?.reconnectId, refreshedReconnectId];
+            if (!selected?.requestId && !chatIds.some(Boolean) && !reconnectIds.some(Boolean)) {
                 return false;
             }
             const store = props.contextDataStore ?? defaultClientDataStoreProvider();
-            const current = getStateFromCache(getWidgetCacheIdfromProps(props), store)?.domainStates?.liveChatContext;
-            if (!current?.requestId || !selected.requestId || current.requestId === selected.requestId) {
+            const snapshot = readStartCache(getWidgetCacheIdfromProps(props), store);
+            const current = snapshot?.state;
+            const context = current?.domainStates?.liveChatContext;
+            const chatId = context?.chatToken?.chatId ?? current?.domainStates?.chatToken?.chatId;
+            const reconnectId = current?.appStates?.reconnectId;
+            // Until both request IDs exist, a reconnect can publish its new ID and token separately.
+            const sameChat = selected?.requestId && context?.requestId
+                ? selected.requestId === context.requestId
+                : (chatId && chatIds.includes(chatId)) || (reconnectId && reconnectIds.includes(reconnectId));
+            // A rotated ID alone is ambiguous until setup can compare the token or final context.
+            if (snapshot && (sameChat || (!context?.requestId && !chatId && (!reconnectId || !finalRead)))) {
                 return false;
             }
+            restore.ownershipLoss = snapshot ? "superseded" : "busy";
             restore.cancelled = "sdkCleanupPending";
             flushSync(() => {
                 closeChatStateCleanUp(dispatch);
@@ -369,7 +389,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             if (reconnectDiscarded && !persistentChatEnabled) {
                 try {
                     replacementContext = await facadeChatSDK.getCurrentLiveChatContext();
-                    if (restore?.cancelled) {
+                    if (restoreCancelled()) {
                         return false;
                     }
                     flushSync(() => dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: replacementContext }));
@@ -390,7 +410,8 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             }
             setAdapter(adapter);
             const chatToken = await facadeChatSDK.getChatToken();
-            if (restoreCancelled()) {
+            tokenChatId = chatToken?.chatId;
+            if (restoreCancelled(!needsFinalContext())) {
                 return false;
             }
             dispatch({ type: LiveChatWidgetActionType.SET_CHAT_TOKEN, payload: chatToken });
@@ -439,13 +460,14 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
         }
 
         // Persistent Chat relies on the `reconnectId` retrieved from reconnectablechats API to reconnect upon start chat and not `liveChatContext`
-        if (!persistentChatEnabled && isUndefinedOrEmpty(replacementContext)) {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const liveChatContext: any = await facadeChatSDK?.getCurrentLiveChatContext();
-            if (restoreCancelled()) {
+        if (needsFinalContext()) {
+            const liveChatContext: Partial<LiveChatContext> = await facadeChatSDK.getCurrentLiveChatContext();
+            if (reconnectDiscarded) {
+                replacementContext = liveChatContext;
+            }
+            if (restoreCancelled(true, liveChatContext?.reconnectId)) {
                 return false;
             }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
             dispatch({ type: LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT, payload: liveChatContext });
         }
 

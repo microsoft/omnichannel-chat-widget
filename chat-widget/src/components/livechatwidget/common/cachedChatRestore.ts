@@ -2,6 +2,7 @@ import { ChatCacheBusyError, getStateFromCache } from "../../../common/utils";
 import { LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 
 import type { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
+import type { IContextDataStore } from "../../../common/interfaces/IContextDataStore";
 import type { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
 import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
@@ -12,10 +13,10 @@ export interface StartCache {
     state?: ILiveChatWidgetContext | null;
 }
 
-// An empty cache permits a fresh start. A busy cache stops this attempt before Loading.
-export const readStartCache = (key: string): StartCache | undefined => {
+// An empty cache permits a fresh start. A busy cache cannot establish ownership.
+export const readStartCache = (key: string, store?: IContextDataStore): StartCache | undefined => {
     try {
-        return { key, state: getStateFromCache(key, undefined, true) };
+        return { key, state: getStateFromCache(key, store, true) };
     } catch (error) {
         if (!(error instanceof ChatCacheBusyError)) {
             throw error;
@@ -32,6 +33,7 @@ export const cachedChatRestores = new WeakMap<FacadeChatSDK, {
     saved: ILiveChatWidgetContext;
     fromAnotherTab?: boolean;
     cancelled?: "sdkCleanupPending" | "sdkCleanupHandled";
+    ownershipLoss?: "busy" | "superseded";
     discarded?: boolean;
     discardedReconnectId?: string;
 }>();
