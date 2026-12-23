@@ -70,12 +70,8 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         getData: (key: any) => {
             if (isCookieAllowed()) {
-                let item;
-                if (storageType === StorageType.localStorage) {
-                    item = localStorage.getItem(key);
-                } else {
-                    item = sessionStorage.getItem(key);
-                }
+                const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
+                const item = storage.getItem(key);
                 //Return item if not expired
                 let itemInJson = undefined;
                 if (item !== null) {
@@ -85,7 +81,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     if (now.getTime() > itemInJson.expiry) {
                         // If the item is expired, delete the item from storage
                         // and return null
-                        localStorage.removeItem(key);
+                        storage.removeItem(key);
                         return null;
                     }
                     return itemInJson.data;
