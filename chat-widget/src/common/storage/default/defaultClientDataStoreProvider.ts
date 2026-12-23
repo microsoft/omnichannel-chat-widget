@@ -33,6 +33,7 @@ interface ChatSnapshot {
     data?: unknown;
     ids?: string[];
     generation?: string;
+    generationOrder?: number;
     revision?: number;
     replacesChat?: boolean;
     requiresBase?: boolean;
@@ -181,9 +182,13 @@ const readSharedChat = (storage: Storage, key: string, now: number, removedExpir
         if (snapshot?.revision === undefined || discarded(snapshot.ids, snapshot.data, discardedIds)) {
             continue;
         }
-        // Two tabs can read A at the same revision. Prefer B over an update to A,
-        // even if A overwrote the base after B published its checkpoint.
-        if (!latest || snapshot.revision > (latest.revision ?? 0) ||
+        // A replacement can publish after several edits to the previous chat.
+        // Order visible generations first, then compare edits within that order.
+        const order = (snapshot.generationOrder ?? 0) - (latest?.generationOrder ?? 0);
+        if (order < 0) {
+            continue;
+        }
+        if (!latest || order > 0 || snapshot.revision > (latest.revision ?? 0) ||
             (snapshot.revision === latest.revision && snapshot.ids?.length &&
                 (!latest.ids?.length || (snapshot.replacesChat && !latest.replacesChat)))) {
             latest = snapshot;
@@ -194,7 +199,7 @@ const readSharedChat = (storage: Storage, key: string, now: number, removedExpir
         const state = parseCachedJson<ILiveChatWidgetContext>(base.data);
         const ids = chatKeys(state);
         if (state && !discarded(ids, base.data, discardedIds)) {
-            latest = { ...base, ids, revision: latest?.revision, generation: latest?.generation };
+            latest = { ...base, ids, revision: latest?.revision, generation: latest?.generation, generationOrder: latest?.generationOrder };
         }
     }
     return { keys, generations, orphaned, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
@@ -523,6 +528,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     const metadata = {
                         ...snapshot,
                         generation,
+                        generationOrder: replacesChat ? (cached?.generationOrder ?? 0) + 1 : cached?.generationOrder,
                         requiresBase: shared || undefined,
                         // A delayed cleanup adds markers without changing the payload's ordering.
                         replacesChat: delayedReset ? current.replacesChat : replacesChat || undefined,

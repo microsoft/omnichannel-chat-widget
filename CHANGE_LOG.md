@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- [Bug] A reload now restores the replacement chat even if another tab saves several edits to the previous chat during replacement. (AB#6872689)
 - [Bug] A pending restore no longer recreates a removed chat. Error cleanup clears a reconnect after a token update and preserves a different chat with the same reconnect ID. (AB#6872689)
 - [Bug] A reload waits for the first cache write. The widget honors removal by older versions and preserves new chats during expiry cleanup and reconnect ID changes. If the chat IDs differ, the widget stops the old connection even when both chats share a reconnect ID. (AB#6872689)
 - [Bug] A new chat can replace malformed JSON in a supplied store and resume after reload. If the store fails to return the current chat, the widget defers startup instead of starting a duplicate chat. (AB#6872689)

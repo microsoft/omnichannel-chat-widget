@@ -3026,6 +3026,120 @@ describe("cached chat restore on reload", () => {
         expect(interrupted).toBe(true);
     });
 
+    it.each([1, 2].flatMap(edits => [false, true].map(fail => ({ edits, fail }))))(
+        "selects the committed chat after $edits edits during a replacement (base failed: $fail)", async ({ edits, fail }) => {
+            const { key, read, sdk, props } = setup(false, ConversationState.Active, liveChatContext, {
+                widgetId: `replacement-edits-${edits}-${fail}`
+            });
+            const saveA = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+            const saveB = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+            const a = read();
+            const b = read();
+            b.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+            saveA({ eventName: key, payload: a });
+
+            const write = Storage.prototype.setItem;
+            let paused = false;
+            let during: ReturnType<typeof read> | undefined;
+            let baseOnly: ReturnType<typeof read> | undefined;
+            let checkpointSaved = false;
+            jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+                if (!paused && name === key) {
+                    paused = true;
+                    for (let i = 0; i < edits; i++) {
+                        a.appStates.unreadMessageCount++;
+                        saveA({ eventName: key, payload: a });
+                    }
+                    during = read();
+                    if (fail) {
+                        throw new DOMException("Quota exceeded", "QuotaExceededError");
+                    }
+                    write.call(this, name, value);
+                    baseOnly = read();
+                    return;
+                }
+                write.call(this, name, value);
+                if (baseOnly && name.startsWith(`${key}:checkpoint:`)) {
+                    checkpointSaved = true;
+                }
+            });
+            const event = saveB({ eventName: key, payload: b });
+            expect(during?.domainStates.liveChatContext).toEqual(liveChatContext);
+            expect(during?.appStates.unreadMessageCount).toBe(a.appStates.unreadMessageCount);
+            expect(checkpointSaved).toBe(!fail);
+            const committed = read();
+            if (fail) {
+                expect(committed.domainStates.liveChatContext).toEqual(liveChatContext);
+                expect(committed.appStates.unreadMessageCount).toBe(a.appStates.unreadMessageCount);
+                expect(event.retryCheckpoint).toBeDefined();
+                BroadcastService.getAnyMessage().next(event);
+            } else {
+                expect([baseOnly?.domainStates.liveChatContext, committed.domainStates.liveChatContext])
+                    .toEqual([b.domainStates.liveChatContext, b.domainStates.liveChatContext]);
+            }
+            const expected = fail ? a : b;
+            const restored = fail ? read() : committed;
+            expect(restored.domainStates.liveChatContext).toEqual(expected.domainStates.liveChatContext);
+            expect(restored.appStates.unreadMessageCount).toBe(expected.appStates.unreadMessageCount);
+            sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+            await act(async () => { render(<LiveChatWidget {...props} />); });
+            expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: expected.domainStates.liveChatContext }));
+        });
+
+    it("keeps a replacement through checkpoint repair and a later edit after old writes resume", async () => {
+        const { key, read, sdk, props } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "replacement-repair" });
+        const saveA = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const saveB = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        const a = read();
+        const b = read();
+        b.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "new-chat" } };
+        saveA({ eventName: key, payload: a });
+        const write = Storage.prototype.setItem;
+        let paused = false;
+        let oldBase: (() => void) | undefined;
+        let oldCheckpoint: (() => void) | undefined;
+        const spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+            if (name === key && !paused) {
+                paused = true;
+                for (let i = 0; i < 2; i++) {
+                    a.appStates.unreadMessageCount++;
+                    saveA({ eventName: key, payload: a });
+                }
+                // Hold both copies of A4 until B's base is visible.
+                spy.mockImplementation(function (this: Storage, slot, item) {
+                    if (slot === key) {
+                        oldBase = () => write.call(this, slot, item);
+                    } else if (slot.startsWith(`${key}:checkpoint:`)) {
+                        oldCheckpoint = () => write.call(this, slot, item);
+                    } else {
+                        write.call(this, slot, item);
+                    }
+                });
+                a.appStates.unreadMessageCount++;
+                saveA({ eventName: key, payload: a });
+                spy.mockImplementationOnce(() => {
+                    throw new DOMException("Quota exceeded", "QuotaExceededError");
+                });
+            }
+            write.call(this, name, value);
+        });
+        const event = saveB({ eventName: key, payload: b });
+        spy.mockRestore();
+        expect(event.retryCheckpoint?.id).toBeDefined();
+        expect(oldBase).toBeDefined();
+        expect(oldCheckpoint).toBeDefined();
+        oldBase?.();
+        BroadcastService.getAnyMessage().next(event);
+        expect(read().domainStates.liveChatContext).toEqual(b.domainStates.liveChatContext);
+        b.appStates.isMinimized = true;
+        saveB({ eventName: key, payload: b });
+        oldCheckpoint?.();
+        expect(read().appStates.isMinimized).toBe(true);
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: b.domainStates.liveChatContext }));
+    });
+
     it.each(["reset", "replacement"])("rejects an old write that overlaps a %s in another tab", phase => {
         const { key, read } = setup(false, ConversationState.Active, liveChatContext);
         const old = read();
