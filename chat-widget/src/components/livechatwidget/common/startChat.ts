@@ -272,6 +272,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             return !!restore?.cancelled;
         }
         // Keep the local error UI for a replacement chat, but never republish a removed chat as a failure.
+        if (restore.ownershipLoss === "conflict") {
+            return cancelRestore("conflict");
+        }
         const { status } = readRestoreCache(props);
         return (status === "reset" || status === "busy") && cancelRestore(status === "busy" ? "busy" : "superseded");
     };
@@ -318,6 +321,9 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
                 return !!restore?.cancelled;
             }
             // A rejected cache write protects the next reload, not this tab's pending SDK start.
+            if (restore.ownershipLoss === "conflict") {
+                return cancelRestore("conflict");
+            }
             const snapshot = readRestoreCache(props);
             if (snapshot.status === "uncoordinated" || snapshot.status === "unavailable") {
                 return false;

@@ -9,12 +9,18 @@ export const chatKeys = (state?: ILiveChatWidgetContext, reconnectId?: string): 
     return [...new Set(ids.filter((id): id is string => typeof id === "string" && !!id))].map(id => Md5.init(id));
 };
 
-// A second tab can add a token while this tab still knows only the reconnect ID.
-export const reconcileReconnectEdit = (saved: ILiveChatWidgetContext | undefined, next: ILiveChatWidgetContext | undefined, previous?: string) => {
+// A request ID distinguishes a replacement from a token added to a reconnect-only chat.
+export const enrichedReconnect = (saved: ILiveChatWidgetContext | undefined, previous?: string) => {
     const reconnectId = saved?.appStates?.reconnectId;
     const token = saved?.domainStates?.chatToken;
-    if (!reconnectId || !token?.chatId || saved.domainStates.liveChatContext?.requestId ||
-        !next?.domainStates || next.appStates?.reconnectId !== reconnectId || previous !== Md5.init(reconnectId)) {
+    return reconnectId && token?.chatId && !saved.domainStates.liveChatContext?.requestId &&
+        previous === Md5.init(reconnectId) ? token : undefined;
+};
+
+// A second tab can add a token while this tab still knows only the reconnect ID.
+export const reconcileReconnectEdit = (saved: ILiveChatWidgetContext | undefined, next: ILiveChatWidgetContext | undefined, previous?: string) => {
+    const token = enrichedReconnect(saved, previous);
+    if (!token || !next?.domainStates || next.appStates?.reconnectId !== saved?.appStates?.reconnectId) {
         return;
     }
     const context = next.domainStates.liveChatContext;

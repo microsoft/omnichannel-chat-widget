@@ -9,6 +9,7 @@ import type { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWi
 import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import type { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
+import type { RestoreBase } from "../../../common/storage/default/defaultClientDataStoreProvider";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { chatKeys } from "../../../common/storage/default/chatKeys";
 
@@ -38,7 +39,9 @@ export const readRestoreCache = (props: ILiveChatWidgetProps) => {
     if (!props.contextDataStore && (props.useSessionStorage || !isCookieAllowed())) {
         return { status: "uncoordinated" } as const;
     }
-    const snapshot = readStartCache(getWidgetCacheIdfromProps(props), props.contextDataStore ?? defaultClientDataStoreProvider());
+    let base: RestoreBase | undefined;
+    const store = props.contextDataStore ?? defaultClientDataStoreProvider(0, undefined, observed => { base = observed; });
+    const snapshot = readStartCache(getWidgetCacheIdfromProps(props), store);
     if (!snapshot) {
         return { status: "busy" } as const;
     }
@@ -49,7 +52,7 @@ export const readRestoreCache = (props: ILiveChatWidgetProps) => {
     if (!current || (current.appStates?.conversationState === ConversationState.Closed && !chatKeys(current).length)) {
         return { status: "reset" } as const;
     }
-    return { status: "current", current } as const;
+    return { status: "current", current, base } as const;
 };
 
 export const cachedChatRestores = new WeakMap<FacadeChatSDK, {

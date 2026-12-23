@@ -89,7 +89,7 @@ import { handleChatDisconnect } from "../common/chatDisconnectHelper";
 import { initCallingSdk } from "../common/initCallingSdk";
 import { initConfirmationPropsComposer } from "../common/initConfirmationPropsComposer";
 import { initWebChatComposer } from "../common/initWebChatComposer";
-import { chatKeys, reconcileReconnectEdit } from "../../../common/storage/default/chatKeys";
+import { chatKeys, enrichedReconnect, reconcileReconnectEdit } from "../../../common/storage/default/chatKeys";
 import { registerBroadcastServiceForStorage } from "../../../common/storage/default/defaultCacheManager";
 import { setPostChatContextAndLoadSurvey } from "../common/setPostChatContextAndLoadSurvey";
 import { shouldLoadPersistentChatHistory } from "../common/liveChatConfigUtils";
@@ -276,14 +276,15 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                         return message;
                     }
                     // Another writer can reset or replace the chat while this tab is restoring it.
-                    const payload = current === previous || current === next ? message.payload :
-                        reconcileReconnectEdit(saved, message.payload, previous);
+                    const cleanup = !next && message.discardedIds?.includes(previous) && enrichedReconnect(saved, previous);
+                    const edit = reconcileReconnectEdit(saved, message.payload, current === previous ? next : previous);
+                    const payload = edit ?? (current === previous || current === next || cleanup ? message.payload : undefined);
                     if (!payload) {
                         return message;
                     }
                     store.setData(widgetCacheId, JSON.stringify(payload));
                     recoveringMalformed = false;
-                    previous = next;
+                    previous = chatKeys(payload)[0];
                 } catch (error) {
                     TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {
                         Event: TelemetryEvent.ClientDataStoreProviderFailed,
@@ -818,7 +819,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         prepareEndChat(props, facadeChatSDK, inMemoryState, dispatch, setAdapter, setWebChatStyles, adapter);
     }, [state?.appStates?.conversationEndedBy]);
 
-    const prepareWidgetStateChange = (): ICustomEvent => {
+    const prepareWidgetStateChange = (snapshot?: ReturnType<typeof readRestoreCache>): ICustomEvent => {
         widgetStateEventId = getWidgetCacheIdfromProps(props);
 
         const restore = cachedChatRestores.get(facadeChatSDK);
@@ -833,7 +834,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                 ? !saved.appStates.reconnectId || appStates.reconnectId
                 : !isUndefinedOrEmpty(domainStates.liveChatContext));
 
-        const payload = loading && saved && restore?.fromAnotherTab && !restore.discarded ? saved : {
+        let payload = loading && saved && restore?.fromAnotherTab && !restore.discarded ? saved : {
             ...state,
             appStates: canRestore ? { ...appStates, conversationState: ConversationState.Active } : appStates
         };
@@ -842,6 +843,11 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         const previousChatId = previous && !props.contextDataStore && !props.useSessionStorage &&
             (payload.appStates.conversationState === ConversationState.Active ||
                 (payload.appStates.startChatFailed && payload.domainStates.liveChatContext)) && chatKeys(previous)[0];
+        if (snapshot?.base && previousChatId && !payload.domainStates.liveChatContext && !payload.domainStates.chatToken?.chatId) {
+            // Keep the token learned on the first edit. A later token with the same reconnect ID can belong to another chat.
+            payload = reconcileReconnectEdit(previous, payload, chatKeys(payload)[0]) ??
+                reconcileReconnectEdit(snapshot.current, payload, previousChatId) ?? payload;
+        }
         const { liveChatContext, chatToken } = payload.domainStates;
         if (liveChatContext || (payload.appStates.conversationState === ConversationState.Active &&
             (payload.appStates.reconnectId || chatToken?.chatId))) {
@@ -874,7 +880,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         if (!relay && saveRestore.current && (restore || props.contextDataStore)) {
             // Keep the original IDs as well as the last published IDs when a restore stops after an ID refresh.
             const discarded = restore?.ownershipLoss === "superseded" ? restore.saved : restore?.discarded ? saved : undefined;
-            return saveRestore.current(message, discarded, restore?.discardedReconnectId);
+            return saveRestore.current(message, discarded, restore?.discardedReconnectId, snapshot?.base);
         }
         return message;
     };
@@ -898,9 +904,15 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         }
         if (restore && saveRestore.current) {
             // An edit during an SDK await must not recreate a removed chat before the next ownership check.
-            const status = restore.cancelled ? restore.ownershipLoss : readRestoreCache(props).status;
+            const snapshot = restore.cancelled ? undefined : readRestoreCache(props);
+            const status = snapshot?.status ?? restore.ownershipLoss;
             pendingRestoreEvent.current = status === "busy" || status === "reset" || status === "unavailable"
-                ? null : prepareWidgetStateChange();
+                ? null : prepareWidgetStateChange(snapshot);
+            if (snapshot?.base?.lost) {
+                // A second effect for the same edit must not adopt the replacement.
+                restore.ownershipLoss = "conflict";
+                pendingRestoreEvent.current = null;
+            }
         }
     }, [state]);
 
