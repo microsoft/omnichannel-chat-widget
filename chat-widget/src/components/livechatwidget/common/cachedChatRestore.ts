@@ -1,4 +1,4 @@
-import { ChatCacheBusyError, getStateFromCache, getWidgetCacheIdfromProps } from "../../../common/utils";
+import { ChatCacheReadError, getStateFromCache, getWidgetCacheIdfromProps } from "../../../common/utils";
 import { LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 import { defaultClientDataStoreProvider, isCookieAllowed } from "../../../common/storage/default/defaultClientDataStoreProvider";
 
@@ -18,16 +18,16 @@ export interface StartCache {
 }
 
 // An empty cache permits a fresh start. A busy cache cannot establish ownership.
-export const readStartCache = (key: string, store?: IContextDataStore): StartCache | undefined => {
+export const readStartCache = (key: string, store?: IContextDataStore, defer: "busy" | "required" = "busy"): StartCache | undefined => {
     try {
-        return { key, state: getStateFromCache(key, store, "busy") };
+        return { key, state: getStateFromCache(key, store, defer) };
     } catch (error) {
-        if (!(error instanceof ChatCacheBusyError)) {
+        if (!(error instanceof ChatCacheReadError)) {
             throw error;
         }
         TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
             Event: TelemetryEvent.ClientDataStoreProviderFailed,
-            Description: "Chat start deferred because the chat cache changed during the read."
+            Description: "Chat start deferred because the chat cache could not be read."
         });
         return undefined;
     }

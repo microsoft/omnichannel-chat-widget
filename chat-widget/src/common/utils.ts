@@ -390,14 +390,28 @@ export const getWidgetEndChatEventName = (orgId: string, widgetId: string, widge
 export class ChatCacheReadError extends Error {}
 export class ChatCacheBusyError extends ChatCacheReadError {}
 
+// Keep provider errors outside the parse guard. A store can itself throw SyntaxError.
+export const parseCachedJson = <T>(value: string): T | undefined => {
+    try {
+        return JSON.parse(value);
+    } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+            throw error;
+        }
+        TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
+            Event: TelemetryEvent.ClientDataStoreProviderFailed,
+            Description: "Ignoring malformed chat cache JSON."
+        });
+    }
+};
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const getStateFromCache = (widgetCacheId: string, store = DataStoreManager.clientDataStore, defer?: "busy" | "initial"): any => {
+export const getStateFromCache = (widgetCacheId: string, store = DataStoreManager.clientDataStore, defer?: "busy" | "required"): any => {
     // Getting updated state from cache
     try {
         if (store) {
             const widgetStateFromCache = store.getData(widgetCacheId);
-            const persistedState = widgetStateFromCache ? JSON.parse(widgetStateFromCache) : undefined;
-            return persistedState;
+            return widgetStateFromCache ? parseCachedJson(widgetStateFromCache) ?? null : undefined;
         } else {
             return null;
         }
@@ -407,9 +421,8 @@ export const getStateFromCache = (widgetCacheId: string, store = DataStoreManage
             throw error;
         }
         console.log(error);
-        // A failed read does not prove absence. Malformed JSON cannot recover on retry.
-        if (defer === "initial" && !(error instanceof SyntaxError)) {
-            throw new ChatCacheReadError("Unable to read the initial chat cache.");
+        if (defer === "required") {
+            throw new ChatCacheReadError("Unable to read the chat cache.");
         }
         return null;
     }

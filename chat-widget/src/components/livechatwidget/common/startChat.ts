@@ -596,7 +596,8 @@ export const selectStartCache = (props?: ILiveChatWidgetProps): StartCache | und
             }
         }
     }
-    return readStartCache(props ? getWidgetCacheIdfromProps(props) : "");
+    const key = props ? getWidgetCacheIdfromProps(props) : "";
+    return props?.contextDataStore ? readStartCache(key, props.contextDataStore, "required") : readStartCache(key);
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

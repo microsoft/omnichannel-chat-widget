@@ -1069,6 +1069,111 @@ describe("cached chat restore on reload", () => {
         expect([pending, read()].map(s => s.appStates.chatDisconnectEventReceived)).toEqual([true, true]);
     });
 
+    it.each([
+        { phase: "default" }, { phase: "supplied" }, { phase: "replacement" }, { phase: "removed" }, { phase: "closed" },
+        { phase: "busy", error: new ChatCacheBusyError() }, { phase: "unavailable", error: new Error("Unavailable") },
+        { phase: "syntax", error: new SyntaxError() }
+    ])("reloads the current chat after a fresh start with malformed JSON ($phase)", async ({ phase, error }) => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Closed, undefined, { widgetId: `malformed-start-${phase}` });
+        const cache = new Map([[key, "{"]]);
+        if (phase === "default") {
+            localStorage.setItem(key, "{");
+        }
+        let failure: Error | undefined;
+        const contextDataStore = phase === "default" ? undefined : {
+            getData: (id: string) => {
+                if (failure && id === key) {
+                    throw failure;
+                }
+                return cache.get(id);
+            },
+            setData: (id: string, value: string) => cache.set(id, value),
+            removeData: (id: string) => cache.delete(id)
+        };
+        const fresh = { requestId: "fresh", chatToken: { chatId: "fresh-chat" } };
+        const replacement = read();
+        sdk.startChat.mockImplementationOnce(async () => {
+            if (phase === "removed") {
+                cache.delete(key);
+            } else if (phase === "closed") {
+                cache.set(key, JSON.stringify(replacement));
+            } else if (phase === "replacement" || error) {
+                replacement.appStates.conversationState = ConversationState.Active;
+                replacement.domainStates.liveChatContext = liveChatContext;
+                cache.set(key, JSON.stringify(replacement));
+            }
+            failure = error;
+        });
+        sdk.createChatAdapter.mockResolvedValue({});
+        sdk.getChatToken.mockResolvedValue(fresh.chatToken);
+        sdk.getCurrentLiveChatContext.mockResolvedValue(fresh);
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        const widget = render(<LiveChatWidget {...props} contextDataStore={contextDataStore} />);
+        if (contextDataStore) {
+            expect(cache.get(key)).toBe("{");
+        }
+        await act(async () => { fireEvent.click(widget.getByText("Start")); });
+        expect(sdk.startChat).toHaveBeenCalledTimes(1);
+        expect(sdk.startChat).not.toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: expect.anything() }));
+        expect(sdk.getCurrentLiveChatContext).toHaveBeenCalled();
+        widget.unmount();
+
+        failure = undefined;
+        const expected = phase === "replacement" || error ? liveChatContext : fresh;
+        sdk.getConversationDetails.mockClear();
+        await act(async () => { render(<LiveChatWidget {...props} contextDataStore={contextDataStore} />); });
+        if (phase === "removed" || phase === "closed") {
+            expect(sdk.getConversationDetails).not.toHaveBeenCalled();
+            expect(sdk.startChat).toHaveBeenCalledTimes(1);
+            return;
+        }
+        expect(sdk.getConversationDetails).toHaveBeenCalledWith({ liveChatContext: expected });
+        expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: expected }));
+    });
+
+    it.each([new SyntaxError("Provider"), new ChatCacheBusyError("Busy"), new Error("Unavailable")])(
+        "retries a thrown supplied-store read instead of starting over ($message)", async error => {
+            const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `throw-${error.message}` });
+            const cache = new Map([[key, JSON.stringify(read())]]);
+            const contextDataStore = {
+                getData: jest.fn((id: string) => cache.get(id)).mockImplementationOnce(() => { throw error; }),
+                setData: jest.fn((id: string, value: string) => cache.set(id, value)),
+                removeData: (id: string) => cache.delete(id)
+            };
+            sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+            render(<LiveChatWidget {...props} contextDataStore={contextDataStore} />);
+            expect(contextDataStore.setData).not.toHaveBeenCalled();
+            await waitFor(() => expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext })));
+        }
+    );
+
+    it.each([new SyntaxError("Provider"), new ChatCacheBusyError("Busy"), new Error("Unavailable")])(
+        "does not start a duplicate chat when a supplied store fails during selection (%#)", async error => {
+            const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `selection-${error.message}` });
+            const cache = new Map<string, string>();
+            let unavailable = false;
+            const contextDataStore = {
+                getData: (id: string) => {
+                    if (unavailable && id === key) {
+                        throw error;
+                    }
+                    return cache.get(id);
+                },
+                setData: (id: string, value: string) => cache.set(id, value),
+                removeData: (id: string) => cache.delete(id)
+            };
+            const widget = render(<LiveChatWidget {...props} contextDataStore={contextDataStore} />);
+            cache.set(key, JSON.stringify(read()));
+            unavailable = true;
+            await act(async () => { fireEvent.click(widget.getByText("Start")); });
+            expect(sdk.startChat).not.toHaveBeenCalled();
+            unavailable = false;
+            await act(async () => { fireEvent.click(widget.getByText("Start")); });
+            expect(sdk.startChat).toHaveBeenCalledTimes(1);
+            expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+        }
+    );
+
     it.each(["reset", "replacement", "cleanup"])("does not republish an authenticated chat after another writer saves a %s to the supplied store", async phase => {
         const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `shared-${phase}` });
         const saved = read();

@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { ChatCacheBusyError, newGuid } from "../../utils";
+import { ChatCacheBusyError, newGuid, parseCachedJson } from "../../utils";
 import { LogLevel, TelemetryEvent } from "../../telemetry/TelemetryConstants";
 import { chatKeys, reconcileReconnectEdit } from "./chatKeys";
 
@@ -57,20 +57,6 @@ let sessionRevision = 0;
 const hostSnapshots = new Map<string, ChatSnapshot>();
 let hostWriterId: string | undefined;
 let hostRevision = 0;
-
-const parseCachedJson = <T>(value: string): T | undefined => {
-    try {
-        return JSON.parse(value);
-    } catch (error) {
-        if (!(error instanceof SyntaxError)) {
-            throw error;
-        }
-        TelemetryHelper.logConfigDataEvent(LogLevel.WARN, {
-            Event: TelemetryEvent.ClientDataStoreProviderFailed,
-            Description: "Ignoring malformed chat cache JSON."
-        });
-    }
-};
 
 const readSnapshot = (storage: Storage, key: string): ChatSnapshot | undefined => {
     const value = storage.getItem(key);

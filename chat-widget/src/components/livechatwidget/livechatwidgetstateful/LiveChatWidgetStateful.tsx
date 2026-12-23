@@ -21,6 +21,7 @@ import {
     isNullOrUndefined,
     isThisSessionPopout,
     isUndefinedOrEmpty,
+    parseCachedJson,
     setAriaHiddenForSiblings,
     setOcUserAgent
 } from "../../../common/utils";
@@ -252,12 +253,28 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             const store = props.contextDataStore;
             DataStoreManager.clientDataStore = store;
             let previous = chatKeys(state)[0];
+            let recoveringMalformed = false;
             saveRestore.current = message => {
                 try {
                     const raw = store.getData(widgetCacheId);
-                    const saved: ILiveChatWidgetContext | undefined = raw ? JSON.parse(raw) : undefined;
+                    const saved = raw ? parseCachedJson<ILiveChatWidgetContext>(raw) : undefined;
                     const current = chatKeys(saved)[0];
                     const next = chatKeys(message.payload)[0];
+                    if (raw && saved === undefined) {
+                        if (previous) {
+                            return message;
+                        }
+                        recoveringMalformed = true;
+                        if (!next || message.payload.appStates.conversationState !== ConversationState.Active) {
+                            return message;
+                        }
+                    } else if (recoveringMalformed && !current) {
+                        // Another writer cleared the corrupt entry before this start could replace it.
+                        if (message.payload.appStates.conversationState === ConversationState.Closed) {
+                            recoveringMalformed = false;
+                        }
+                        return message;
+                    }
                     // Another writer can reset or replace the chat while this tab is restoring it.
                     const payload = current === previous || current === next ? message.payload :
                         reconcileReconnectEdit(saved, message.payload, previous);
@@ -265,6 +282,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
                         return message;
                     }
                     store.setData(widgetCacheId, JSON.stringify(payload));
+                    recoveringMalformed = false;
                     previous = next;
                 } catch (error) {
                     TelemetryHelper.logConfigDataEvent(LogLevel.ERROR, {

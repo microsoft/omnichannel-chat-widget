@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- [Bug] A new chat can replace malformed JSON in a supplied store and resume after reload. If the store fails to return the current chat, the widget defers startup instead of starting a duplicate chat. (AB#6872689)
 - [Bug] The widget keeps context and minimize changes when another tab adds a reconnect token. Malformed cache JSON no longer blocks the next valid save. (AB#6872689)
 - [Bug] The widget retries a failed initial cache read before it publishes a closed chat. Delayed writes no longer restore a discarded chat after a reset or replacement. (AB#6872689)
 - [Bug] A token update during reconnect no longer hides a newer chat on reload. After a busy cache read stops a restore, later edits no longer discard the saved chat. (AB#6872689)
