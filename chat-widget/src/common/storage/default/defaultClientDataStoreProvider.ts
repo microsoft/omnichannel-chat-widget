@@ -360,8 +360,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             snapshot: { generation, revision: revision + 1, expiry: snapshot.expiry }
                         };
                     }
-                    const replacement = shared && cached?.generation && cached.ids?.length && chat.ids.length &&
-                        !chat.ids.some(id => cached.ids?.includes(id));
+                    // A reconnect can gain a token or request ID without changing chats.
+                    const replacesChat = shared && currentIds.length && chat.ids.length && !chat.ids.some(id => currentIds.includes(id));
+                    const replacement = cached?.generation && replacesChat;
                     if (shared && (!generation || replacement || !current)) {
                         generation = newGuid();
                         const marker = generationKey(key, generation);
@@ -409,7 +410,6 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             return true;
                         }
                     }
-                    const replacesChat = shared && currentIds[0] && chat.ids[0] && currentIds[0] !== chat.ids[0];
                     const metadata = {
                         ...snapshot,
                         generation,

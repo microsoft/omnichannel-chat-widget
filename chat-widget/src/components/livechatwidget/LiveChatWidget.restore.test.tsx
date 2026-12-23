@@ -2216,7 +2216,7 @@ describe("cached chat restore on reload", () => {
         expect(read().domainStates.liveChatContext).toBeUndefined();
     });
 
-    function rotateCheckpoints(key: string, latest: ReturnType<typeof getLiveChatWidgetContextInitialState>, limit: number, withToken = false) {
+    function rotateCheckpoints(key: string, latest: ReturnType<typeof getLiveChatWidgetContextInitialState>, limit: number, identity: "request" | "token" | "same" = "request") {
         const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
         save({ eventName: key, payload: latest });
         const get = Storage.prototype.getItem;
@@ -2226,7 +2226,12 @@ describe("cached chat restore on reload", () => {
             const value = get.call(this, name);
             if (!rotating && name === key && rotations < limit) {
                 rotating = true;
-                latest.domainStates.liveChatContext = { requestId: `chat-${++rotations}`, ...(withToken && { chatToken: { chatId: `other-${rotations}` } }) };
+                rotations++;
+                if (identity === "same") {
+                    latest.appStates.unreadMessageCount++;
+                } else {
+                    latest.domainStates.liveChatContext = { requestId: `chat-${rotations}`, ...(identity === "token" && { chatToken: { chatId: `other-${rotations}` } }) };
+                }
                 save({ eventName: key, payload: latest });
                 rotating = false;
             }
@@ -2969,8 +2974,8 @@ describe("cached chat restore on reload", () => {
         expect(read().appStates.reconnectId).toBe("rotated");
     });
 
-    it("does not complete a restore after repeated checkpoint rotations during the final read", async () => {
-        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: "busy-final" });
+    it.each(["same", "token", "closed"] as const)("preserves the live chat after a busy final read and later edits (%s)", async identity => {
+        const { sdk, props, key, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `busy-final-${identity}` });
         sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
         sdk.startChat.mockResolvedValueOnce(undefined);
         const adapter = { end: jest.fn() };
@@ -2982,15 +2987,78 @@ describe("cached chat restore on reload", () => {
         await waitFor(() => expect(sdk.getCurrentLiveChatContext).toHaveBeenCalled());
         const latest = read();
         latest.domainStates.chatToken = undefined;
-        const { spy, count } = rotateCheckpoints(key, latest, 3, true);
+        const { spy, count } = rotateCheckpoints(key, latest, 3, identity === "token" ? "token" : "same");
         await act(async () => { finish(); });
         spy.mockRestore();
         expect(count()).toBe(3);
         expect(adapter.end).toHaveBeenCalledTimes(1);
         expect(sdk.endChat).toHaveBeenCalledTimes(1);
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } }));
+        expect(read().domainStates.liveChatContext).toEqual(latest.domainStates.liveChatContext);
+        act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SetCustomContext, payload: { topic: "pending" } }));
+        expect(read().domainStates.liveChatContext).toEqual(latest.domainStates.liveChatContext);
+        let expected = latest.domainStates.liveChatContext;
+        if (identity === "closed") {
+            const closed = read();
+            closed.appStates.conversationState = ConversationState.Closed;
+            closed.domainStates.liveChatContext = undefined;
+            registerBroadcastServiceForStorage(key, 30, StorageType.localStorage)({ eventName: key, payload: closed }, latest);
+            expected = { requestId: "fresh", chatToken: { chatId: "fresh-chat" } };
+            sdk.getChatToken.mockResolvedValue(expected.chatToken);
+            sdk.getCurrentLiveChatContext.mockResolvedValue(expected);
+        }
+        if (identity !== "token") {
+            sdk.startChat.mockResolvedValueOnce(undefined);
+            sdk.createChatAdapter.mockResolvedValueOnce({});
+            await act(async () => { fireEvent.click(widget.getByText("Start")); });
+            expect(sdk.startChat).toHaveBeenCalledTimes(2);
+            if (identity === "closed") {
+                expect(sdk.startChat).not.toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: expect.anything() }));
+                act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: latest }));
+            } else {
+                expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext }));
+            }
+            act(() => BroadcastService.postMessage({ eventName: BroadcastEvent.SetCustomContext, payload: { topic: "owned" } }));
+            expect(read().domainStates.customContext).toEqual({ topic: "owned" });
+            expect(read().domainStates.liveChatContext).toEqual(expected);
+        }
         widget.unmount();
+        expect(adapter.end).toHaveBeenCalledTimes(1);
+        expect(sdk.endChat).toHaveBeenCalledTimes(1);
+        sdk.startChat.mockClear();
         await act(async () => { render(<LiveChatWidget {...props} />); });
-        expect(sdk.startChat).toHaveBeenNthCalledWith(2, expect.objectContaining({ liveChatContext: latest.domainStates.liveChatContext }));
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext: expected }));
+    });
+
+    it.each([false, true])("keeps the correct chat when a reconnect gains a token (replacement: %s)", async replace => {
+        const { sdk, key, read, props } = setup(false, ConversationState.Active, undefined, {
+            widgetId: `token-identity-${replace}`, popoutReconnectId: "reconnect"
+        });
+        const save = registerBroadcastServiceForStorage(key, 30, StorageType.localStorage);
+        save({ eventName: key, payload: read() });
+        const update = read();
+        update.domainStates.chatToken = liveChatContext.chatToken;
+        const other = read();
+        other.appStates.reconnectId = undefined;
+        other.domainStates.liveChatContext = { requestId: "new", chatToken: { chatId: "other" } };
+        const write = Storage.prototype.setItem;
+        const spy = pauseCacheWrite(key, function (name, value) {
+            if (replace) {
+                save({ eventName: key, payload: other });
+            }
+            write.call(this, name, value);
+        });
+        save({ eventName: key, payload: update });
+        expect(spy).toHaveBeenCalledWith(key, expect.any(String));
+        spy.mockRestore();
+        const expected = replace ? other : update;
+        expect(read().domainStates.liveChatContext).toEqual(expected.domainStates.liveChatContext);
+        expect(read().domainStates.chatToken).toEqual(expected.domainStates.chatToken);
+        sdk.getConversationDetails.mockResolvedValue({ state: LiveWorkItemState.Active });
+        await act(async () => { render(<LiveChatWidget {...props} />); });
+        expect(sdk.startChat).toHaveBeenCalledWith(expect.objectContaining(
+            replace ? { liveChatContext: other.domainStates.liveChatContext } : { reconnectId: "reconnect" }
+        ));
     });
 
     it.each(["base", "base with cleanup", "checkpoint"])("keeps a new chat saved during the %s write of a restore update", async phase => {
