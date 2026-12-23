@@ -156,7 +156,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const callInProgress = useRef<boolean>(false);
     const saveRestore = useRef<ReturnType<typeof registerBroadcastServiceForStorage>>();
     const pendingRestoreEvent = useRef<ICustomEvent | null>();
-    const deferredAfterBusyRestore = useRef(false);
+    const deferredAfterRestore = useRef(false);
     const lastPublishedChat = useRef<ILiveChatWidgetContext>();
     const invalidatedChatIds = useRef<string[]>();
     let optionalParams: StartChatOptionalParams;
@@ -882,19 +882,19 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     // Legacy React roots defer passive effects even after flushSync. Save before the next SDK call.
     useLayoutEffect(() => {
         const restore = cachedChatRestores.get(facadeChatSDK);
-        if (restore?.ownershipLoss === "busy") {
-            // Local cancellation does not end the saved chat. Later edits cannot discard it either.
-            deferredAfterBusyRestore.current = true;
+        if (restore?.ownershipLoss === "busy" || restore?.ownershipLoss === "conflict") {
+            // A local cancellation must not discard an unverified chat or a shared reconnect ID.
+            deferredAfterRestore.current = true;
             lastPublishedChat.current = undefined;
             pendingRestoreEvent.current = null;
             return;
         }
-        if (deferredAfterBusyRestore.current) {
+        if (deferredAfterRestore.current) {
             if (!restore && readRestoreCache(props).status !== "reset") {
                 pendingRestoreEvent.current = null;
                 return;
             }
-            deferredAfterBusyRestore.current = false;
+            deferredAfterRestore.current = false;
         }
         if (restore && saveRestore.current) {
             // An edit during an SDK await must not recreate a removed chat before the next ownership check.

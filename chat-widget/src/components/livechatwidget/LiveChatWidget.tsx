@@ -58,7 +58,8 @@ export const LiveChatWidget = (props: ILiveChatWidgetProps) => {
             }, 50);
         };
         const onStorage = (event: StorageEvent) => {
-            if (!event.key || event.key === key || event.key.startsWith(`${key}:checkpoint:`)) {
+            if (!event.key || event.key === key || event.key.startsWith(`${key}:checkpoint:`) ||
+                (event.newValue === null && event.key.startsWith(`${key}:writer:`))) {
                 schedule();
             }
         };

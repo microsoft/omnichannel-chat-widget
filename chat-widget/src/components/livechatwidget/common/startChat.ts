@@ -250,7 +250,7 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
     let tokenChatId: string | undefined;
     const persistentChatEnabled = isPersistentChatEnabled(state?.domainStates?.liveChatConfig?.LiveWSAndLiveChatEngJoin?.msdyn_conversationmode);
 
-    const cancelRestore = (reason: "busy" | "superseded") => {
+    const cancelRestore = (reason: "busy" | "conflict" | "superseded") => {
         const restore = cachedChatRestores.get(facadeChatSDK);
         if (!restore || restore.cancelled) {
             return !!restore?.cancelled;
@@ -331,17 +331,18 @@ const initStartChatInternal = async (facadeChatSDK: FacadeChatSDK, dispatch: Dis
             const context = current?.domainStates?.liveChatContext;
             const chatId = context?.chatToken?.chatId ?? current?.domainStates?.chatToken?.chatId;
             const reconnectId = current?.appStates?.reconnectId;
-            // Until both request IDs exist, a reconnect can publish its new ID and token separately.
+            // A shared reconnect ID cannot establish ownership once both chat IDs are known.
+            const sharedReconnect = reconnectId && reconnectIds.includes(reconnectId);
             const sameChat = selected?.requestId && context?.requestId
                 ? selected.requestId === context.requestId
-                : (chatId && chatIds.includes(chatId)) || (reconnectId && reconnectIds.includes(reconnectId));
+                : chatId && chatIds.some(Boolean) ? chatIds.includes(chatId) : sharedReconnect;
             const awaitingReplacement = restore.discarded && !replacementContext && !tokenChatId;
             // A rotated ID alone is ambiguous until setup can compare the token or final context.
             const pendingIdentity = !context?.requestId && !chatId && (!reconnectId || !finalRead);
             if (snapshot.status === "current" && (awaitingReplacement || sameChat || pendingIdentity)) {
                 return false;
             }
-            return cancelRestore(snapshot.status === "busy" ? "busy" : "superseded");
+            return cancelRestore(snapshot.status === "busy" ? "busy" : sharedReconnect ? "conflict" : "superseded");
         };
 
         try {

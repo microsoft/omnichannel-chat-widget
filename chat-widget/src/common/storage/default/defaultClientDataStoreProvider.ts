@@ -35,6 +35,7 @@ interface ChatSnapshot {
     generation?: string;
     revision?: number;
     replacesChat?: boolean;
+    requiresBase?: boolean;
     discardedIds?: Record<string, number>;
     expiry: number;
 }
@@ -96,34 +97,56 @@ const removeSharedChat = (storage: Storage, key: string, { keys, generations }: 
     generations.forEach(name => storage.removeItem(name));
     keys.forEach(name => storage.removeItem(name));
     const base = readSnapshot(storage, key);
+    if (expiredAt !== undefined && base && !base.generation && base.expiry >= expiredAt) {
+        return false;
+    }
     if (!base?.generation || storage.getItem(generationKey(key, base.generation)) === null ||
         (expiredAt !== undefined && base.expiry < expiredAt)) {
         storage.removeItem(key);
+        return !!base && expiredAt !== undefined && base.expiry < expiredAt;
     }
+    return false;
 };
 
 // Checkpoints are immutable. A different set after the base read means a writer
 // published or retired a checkpoint during this read. Never use a torn snapshot.
-const readCheckpoints = (storage: Storage, key: string) => {
+const readCheckpoints = (storage: Storage, key: string, removedExpiredBase = false) => {
     const live = (snapshot?: ChatSnapshot) => !snapshot?.generation || storage.getItem(generationKey(key, snapshot.generation)) !== null;
     let observed = sharedKeys(storage, key);
     for (let attempt = 0; attempt < 3; attempt++) {
         const { keys } = observed;
         const snapshots = keys.map(name => readSnapshot(storage, name));
         const base = readSnapshot(storage, key);
-        const active = snapshots.filter(live);
+        const orphaned: string[] = [];
+        const active = snapshots.filter((snapshot, index) => {
+            if (!live(snapshot)) {
+                return false;
+            }
+            // Unmarked checkpoints predate the reservation protocol. A new checkpoint
+            // can precede its base only while its own writer holds the reservation.
+            if (!base && !removedExpiredBase && snapshot?.requiresBase && snapshot.generation) {
+                const id = keys[index].slice(`${key}:checkpoint:`.length);
+                if (!observed.generations.includes(writerPrefix(key) + id)) {
+                    orphaned.push(generationKey(key, snapshot.generation));
+                    return false;
+                }
+            }
+            return true;
+        });
         const activeBase = live(base) ? base : undefined;
         const current = sharedKeys(storage, key);
-        if (current.keys.length === keys.length && current.keys.every(name => keys.includes(name)) && snapshots.every(Boolean)) {
-            return { ...observed, snapshots: active, base: activeBase };
+        const writersChanged = !base && (observed.generations.some(name => name.startsWith(writerPrefix(key)) && !current.generations.includes(name)) ||
+            current.generations.some(name => name.startsWith(writerPrefix(key)) && !observed.generations.includes(name)));
+        if (!writersChanged && current.keys.length === keys.length && current.keys.every(name => keys.includes(name)) && snapshots.every(Boolean)) {
+            return { ...observed, snapshots: active, base: activeBase, orphaned };
         }
         observed = current;
     }
     throw new ChatCacheBusyError("Chat cache checkpoints changed during each read attempt.");
 };
 
-const readSharedChat = (storage: Storage, key: string, now: number) => {
-    const { keys, generations, snapshots, base } = readCheckpoints(storage, key);
+const readSharedChat = (storage: Storage, key: string, now: number, removedExpiredBase = false) => {
+    const { keys, generations, snapshots, base, orphaned } = readCheckpoints(storage, key, removedExpiredBase);
     if (!keys.length) {
         return { keys, generations, cached: base };
     }
@@ -149,7 +172,7 @@ const readSharedChat = (storage: Storage, key: string, now: number) => {
             latest = { ...base, ids, revision: latest?.revision, generation: latest?.generation };
         }
     }
-    return { keys, generations, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
+    return { keys, generations, orphaned, cached: { ...(latest ?? { expiry: 0 }), discardedIds } };
 };
 
 const quotaExceeded = (error: unknown) => error instanceof DOMException && error.name === "QuotaExceededError";
@@ -280,7 +303,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                 const now = writer ? Date.now() : started;
                 // Until the retry has a base, broadcast delivery would repeat the write as a new update.
                 suppressRetry = !!(storage && chat && !sessionEcho);
-                const { keys, generations, cached } = storage && shared ? readSharedChat(storage, key, now) : {
+                const { keys, generations, cached, orphaned } = storage && shared ? readSharedChat(storage, key, now) : {
                     keys: [], generations: [],
                     cached: storage ? (chat ? readSnapshot(storage, key) : undefined) : hostSnapshots.get(hostKey)
                 };
@@ -379,7 +402,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         suppressRetry = false;
                     }
                     // A reconnect can gain a token or request ID without changing chats.
-                    const replacesChat = shared && currentIds.length && chat.ids.length && !chat.ids.some(id => currentIds.includes(id));
+                    const distinct = shared && currentIds.length && chat.ids.length && !chat.ids.some(id => currentIds.includes(id));
+                    const rotating = distinct && chat.previousChatId === currentIds[0] && !newDiscards.length &&
+                        currentIds.length === 1 && chat.ids.length === 1 && typeof current?.data === "string" && typeof data === "string" &&
+                        parseCachedJson<ILiveChatWidgetContext>(current.data)?.appStates?.reconnectId &&
+                        parseCachedJson<ILiveChatWidgetContext>(data)?.appStates?.reconnectId;
+                    const replacesChat = distinct && !rotating;
                     const replacement = cached?.generation && replacesChat;
                     if (shared && (!generation || replacement || !current)) {
                         generation = newGuid();
@@ -412,7 +440,9 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                         const legacyChanged = !cached?.generation && (latest?.data !== cached?.data || latest?.expiry !== cached?.expiry);
                         // Expiry can clear the old entry during registration. Explicit
                         // removal also clears the writer, even before the new marker exists.
-                        releaseWriter();
+                        if (current) {
+                            releaseWriter();
+                        }
                         const expiredRefresh = registered && !latest && !current && cached?.ids?.some(id => chat.ids.includes(id));
                         if (!expiredRefresh && (latest?.generation !== cached?.generation || legacyChanged)) {
                             storage.removeItem(marker);
@@ -434,6 +464,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     const metadata = {
                         ...snapshot,
                         generation,
+                        requiresBase: shared || undefined,
                         // A delayed cleanup adds markers without changing the payload's ordering.
                         replacesChat: delayedReset ? current.replacesChat : replacesChat || undefined,
                         revision: shared ? revision + (delayedReset ? 0 : 1) : undefined
@@ -446,7 +477,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                     const renewal = shared && current?.generation && !replacement && chat.ids.length && snapshot.expiry > current.expiry
                         ? `${generationKey(key, generation)}:renewal:${id}` : undefined;
                     let checkpointSaved = false;
-                    if (shared && (!current || renewal)) {
+                    if (shared && ((!current && writer) || renewal)) {
                         try {
                             if (renewal) {
                                 storage.setItem(renewal, String(snapshot.expiry));
@@ -475,6 +506,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                                 // A removed or adopted generation must not retry into an empty slot.
                                 suppressRetry = true;
                                 storage.removeItem(checkpoint);
+                                releaseWriter();
                                 const remaining = readCheckpoints(storage, key);
                                 if (!remaining.generations.includes(marker) || remaining.base?.generation === generation ||
                                     remaining.snapshots.some(snapshot => snapshot?.generation === generation) ||
@@ -513,7 +545,7 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                             // A new chat in an expired slot supersedes a paused renewal,
                             // whether or not another tab already removed the expired base.
                             for (const name of generations) {
-                                if (Number(storage.getItem(name)) < now) {
+                                if (orphaned?.includes(name) || Number(storage.getItem(name)) < now) {
                                     storage.removeItem(name);
                                 }
                             }
@@ -545,8 +577,12 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
             if (isCookieAllowed()) {
                 const storage = storageType === StorageType.localStorage ? localStorage : sessionStorage;
                 const now = Date.now();
-                const { keys, generations, cached: itemInJson } = storageType === StorageType.localStorage
+                const { keys, generations, cached: itemInJson, orphaned } = storageType === StorageType.localStorage
                     ? readSharedChat(storage, key, now) : { keys: [], generations: [], cached: readSnapshot(storage, key) };
+                // A reload can race the first checkpoint. Only readers defer, not the writer itself.
+                if (!itemInJson?.data && generations.some(name => name.startsWith(writerPrefix(key)) && Number(storage.getItem(name) ?? Infinity) >= now)) {
+                    throw new ChatCacheBusyError("The first chat cache write is in progress.");
+                }
                 if (itemInJson) {
                     if (now > itemInJson.expiry) {
                         if (!Object.keys(mergeDiscards(now, itemInJson)).length) {
@@ -556,11 +592,17 @@ export const defaultClientDataStoreProvider = (cacheTtlinMins = 0, storageType: 
                                 // A reservation that disappeared since the read can already have published its base.
                                 const renewing = generations.some(name => (name.startsWith(writerPrefix(key)) || name.startsWith(`${expired}:renewal:`)) &&
                                     Number(storage.getItem(name) ?? Infinity) >= now);
-                                const retired = generations.filter(name => name === expired ? !renewing : Number(storage.getItem(name)) < now);
-                                removeSharedChat(storage, key, { keys, generations: retired }, now);
+                                const retired = generations.filter(name => name === expired ? !renewing :
+                                    orphaned?.includes(name) || Number(storage.getItem(name)) < now);
+                                const removed = removeSharedChat(storage, key, { keys, generations: retired }, now);
                                 // Another tab can publish a replacement during removal.
                                 const afterRemoval = Date.now();
-                                const replacement = readSharedChat(storage, key, afterRemoval).cached;
+                                const replacement = readSharedChat(storage, key, afterRemoval, removed).cached;
+                                // Expiry can delete a base published between the final read and removeItem.
+                                // Restore that copy only for this cleanup, never on an ordinary missing-base read.
+                                if (removed && replacement?.requiresBase && replacement.expiry >= afterRemoval && storage.getItem(key) === null) {
+                                    storage.setItem(key, JSON.stringify(replacement));
+                                }
                                 return replacement && replacement.expiry >= afterRemoval ? replacement.data : null;
                             }
                             storage.removeItem(key);

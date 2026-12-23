@@ -56,7 +56,7 @@ export const cachedChatRestores = new WeakMap<FacadeChatSDK, {
     saved: ILiveChatWidgetContext;
     fromAnotherTab?: boolean;
     cancelled?: "sdkCleanupPending" | "sdkCleanupHandled";
-    ownershipLoss?: "busy" | "superseded";
+    ownershipLoss?: "busy" | "conflict" | "superseded";
     discarded?: boolean;
     discardedReconnectId?: string;
 }>();
