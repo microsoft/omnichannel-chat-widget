@@ -15,6 +15,8 @@ If you plan to host Live Chat Widget script on another domain, which is not same
 #### **1. In-Memory Store**
 When third-party cookie are blocked, widget gets its intial state from in-memory store. This store is hooked up with an event listner, so when the `localStorage` is updated in-memory store gets notification and update itself.
 
+The default parent relay sends the actual widget state on broadcast delivery. During restore, that state can be `Loading`. A reload at that point can interrupt restore. The relay cannot prevent an older tab from overwriting another tab's update.
+
 ```
 export class CacheManager {
     public static InternalCache: any = {};

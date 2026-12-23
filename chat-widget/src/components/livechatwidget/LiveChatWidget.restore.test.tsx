@@ -8,7 +8,7 @@ import { FacadeChatSDK } from "../../common/facades/FacadeChatSDK";
 import { TelemetryManager } from "../../common/telemetry/TelemetryManager";
 import { defaultInternalTelemetryData } from "../../common/telemetry/defaultConfigs/defaultTelemetryInternalData";
 import { defaultClientDataStoreProvider } from "../../common/storage/default/defaultClientDataStoreProvider";
-import { registerBroadcastServiceForStorage } from "../../common/storage/default/defaultCacheManager";
+import { defaultCacheManager, registerBroadcastServiceForStorage } from "../../common/storage/default/defaultCacheManager";
 import { getWidgetCacheIdfromProps, getWidgetEndChatEventName } from "../../common/utils";
 import { ConversationState } from "../../contexts/common/ConversationState";
 import { getLiveChatWidgetContextInitialState } from "../../contexts/common/LiveChatWidgetContextInitialState";
@@ -1005,6 +1005,40 @@ describe("cached chat restore on reload", () => {
         fresh.appStates.isMinimized = true;
         act(() => BroadcastService.getAnyMessage().next({ eventName: key, payload: fresh }));
         expect(read().appStates.isMinimized).toBe(true);
+    });
+
+    it.each([false, true])("does not make a stale lookup restorable through the blocked-storage relay (delivered: %s)", async delivered => {
+        const { sdk, props, key, post, read } = setup(false, ConversationState.Active, liveChatContext, { widgetId: `relay-${delivered}` });
+        const saved = read();
+        const replacement = { requestId: "replacement", chatToken: { chatId: "replacement-chat" } };
+        defaultCacheManager.InternalCache[key] = JSON.stringify(saved);
+        jest.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
+        let host = JSON.stringify({ ...saved, domainStates: { ...saved.domainStates, liveChatContext: replacement } });
+        jest.spyOn(window.parent, "postMessage").mockImplementation(message => {
+            if (message?.key === key) {
+                host = message.data;
+            }
+        });
+        post.mockImplementation(() => undefined);
+        sdk.getConversationDetails.mockReturnValue(new Promise(() => undefined));
+        try {
+            const widget = render(<LiveChatWidget {...props} />);
+            await waitFor(() => expect(sdk.getConversationDetails).toHaveBeenCalledWith({ liveChatContext }));
+            const updates = post.mock.calls.map(([event]) => event).filter(event => event.eventName === key);
+            expect(updates.length).toBeGreaterThan(1);
+            if (delivered) {
+                act(() => BroadcastService.getAnyMessage().next(updates[updates.length - 1]));
+            }
+            widget.unmount();
+            defaultCacheManager.InternalCache[key] = host;
+            const next = read();
+            await act(async () => { render(<LiveChatWidget {...props} />); });
+            expect(sdk.getConversationDetails.mock.calls.slice(1)).toEqual(delivered ? [] : [[{ liveChatContext: replacement }]]);
+            expect(next.appStates.conversationState).toBe(delivered ? ConversationState.Loading : ConversationState.Active);
+            expect(next.domainStates.liveChatContext).toEqual(delivered ? liveChatContext : replacement);
+        } finally {
+            delete defaultCacheManager.InternalCache[key];
+        }
     });
 
     it("queues a blocked restore write to the host before local delivery", () => {

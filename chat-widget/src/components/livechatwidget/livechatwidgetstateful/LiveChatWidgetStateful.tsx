@@ -799,9 +799,10 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
     const prepareWidgetStateChange = (): ICustomEvent => {
         widgetStateEventId = getWidgetCacheIdfromProps(props);
 
-        // Keep the UI loading, but publish the latest restorable state until the adapter is ready.
         const restore = cachedChatRestores.get(facadeChatSDK);
-        const saved = restore?.cancelled ? undefined : restore?.saved;
+        // The parent relay cannot compare another tab's reset. Publish the real state on delivery only.
+        const relay = restore && !props.contextDataStore && !isCookieAllowed();
+        const saved = restore?.cancelled || relay ? undefined : restore?.saved;
         const { appStates, domainStates } = state;
         const loading = appStates.conversationState === ConversationState.Loading &&
             !appStates.startChatFailed && appStates.conversationEndedBy === ConversationEndEntity.NotSet;
@@ -837,7 +838,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
         } else if (lastPublishedChat.current) {
             // Close and error cleanup clear the IDs before publication. A pending lookup
             // can also clear context without proving that the chat ended.
-            if (!restore || restore.cancelled) {
+            if (!restore || restore.cancelled || (relay && restore.discarded)) {
                 invalidatedChatIds.current = chatKeys(lastPublishedChat.current);
             }
             lastPublishedChat.current = undefined;
@@ -848,7 +849,7 @@ export const LiveChatWidgetStateful = (props: ILiveChatWidgetProps) => {
             ...(invalidatedChatIds.current?.length && { discardedIds: invalidatedChatIds.current }),
             payload
         };
-        if (saveRestore.current && (restore || props.contextDataStore)) {
+        if (!relay && saveRestore.current && (restore || props.contextDataStore)) {
             return saveRestore.current(message, restore?.discarded ? saved : undefined, restore?.discardedReconnectId);
         }
         return message;
