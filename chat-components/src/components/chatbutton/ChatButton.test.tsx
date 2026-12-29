@@ -27,6 +27,51 @@ describe("Chat Button component", () => {
             expect(container.childElementCount).toBe(1);
         });
 
+        it.each(["title", "subtitle"])("reveals an overflowing %s on hover and keyboard focus without changing the button name", (field) => {
+            const titleText = "International account support";
+            const subtitleText = "Available every weekday";
+            const onClick = jest.fn();
+            render(<ChatButton controlProps={{ titleText, subtitleText, onClick }} />);
+            const button = screen.getByRole("button", { name: `${titleText} ${subtitleText}` });
+            const text = field === "title" ? titleText : subtitleText;
+            const label = screen.getByText(text);
+            Object.defineProperties(label, { clientWidth: { value: 105 }, scrollWidth: { value: 160 } });
+
+            fireEvent.mouseEnter(button);
+            const fullText = screen.getAllByText(text)[1];
+            expect(fullText).toBeVisible();
+            expect(fullText.closest("[aria-hidden=true]")).not.toBeNull();
+            fireEvent.click(fullText);
+            expect(onClick).toHaveBeenCalledTimes(1);
+            button.scrollTop = 80;
+            fireEvent.mouseLeave(button);
+            expect(screen.getAllByText(text)).toHaveLength(1);
+
+            fireEvent.focus(button);
+            expect(button.scrollTop).toBe(0);
+            expect(screen.getAllByText(text)[1]).toBeVisible();
+            expect(button).toHaveAccessibleName(`${titleText} ${subtitleText}`);
+            fireEvent.keyDown(button, { key: "Escape", code: "Escape" });
+            expect(screen.getAllByText(text)).toHaveLength(1);
+            expect(onClick).toHaveBeenCalledTimes(1);
+        });
+
+        it("keeps fitting labels and hidden text out of the full text view", () => {
+            render(<ChatButton controlProps={{ titleText: "Chat", hideChatSubtitle: true, subtitleText: "Hidden" }} />);
+            const button = screen.getByRole("button", { name: "Chat" });
+            const label = screen.getByText("Chat");
+            Object.defineProperties(label, { clientWidth: { value: 105 }, scrollWidth: { value: 105, configurable: true } });
+            fireEvent.mouseEnter(button);
+            expect(screen.getAllByText("Chat")).toHaveLength(1);
+            fireEvent.mouseLeave(button);
+            Object.defineProperty(label, "scrollWidth", { value: 110 });
+            fireEvent.focus(button);
+            expect(screen.getAllByText("Chat")).toHaveLength(2);
+            expect(screen.queryByText("Hidden")).not.toBeInTheDocument();
+            fireEvent.blur(button);
+            expect(screen.getAllByText("Chat")).toHaveLength(1);
+        });
+
         it("hide text", () => {
             const chatButtonPropsHide: IChatButtonProps = {
                 ...defaultChatButtonProps,

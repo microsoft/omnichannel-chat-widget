@@ -1,5 +1,5 @@
 import { IIconStyles, ILabelStyles, IStackStyles, Icon, Label, Stack } from "@fluentui/react";
-import React, { useCallback } from "react";
+import React, { useCallback, useState } from "react";
 
 import { BroadcastService } from "../../services/BroadcastService";
 import { ElementType, EventNames, HiddenTextStyles, Ids, KeyCodes } from "../../common/Constants";
@@ -13,6 +13,24 @@ import { defaultChatButtonNotificationBubbleStyles } from "./common/defaultStyle
 import { defaultChatButtonSubTitleStyles } from "./common/defaultStyles/defaultChatButtonSubTitleStyles";
 import { defaultChatButtonTextContainerStyles } from "./common/defaultStyles/defaultChatButtonTextContainerStyles";
 import { defaultChatButtonTitleStyles } from "./common/defaultStyles/defaultChatButtonTitleStyles";
+
+// The host sizes the iframe to the button, so a callout outside it would be clipped.
+const fullTextStyles: React.CSSProperties = {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    minHeight: "100%",
+    boxSizing: "border-box",
+    display: "flex",
+    padding: "3px 8px",
+    backgroundColor: "#242424",
+    color: "#fff",
+    font: "14px/17px 'Segoe UI', Arial, sans-serif",
+    textAlign: "center",
+    whiteSpace: "normal",
+    overflowWrap: "anywhere"
+};
 
 // Returns true when the unread-message count represents a positive number.
 // Defensive against non-strict callers that may pass " 0 ", "0.0", "" or a
@@ -121,6 +139,7 @@ function TextContainer(props: IChatButtonProps, parentId: string) {
 }
 
 function ChatButton(props: IChatButtonProps) {
+    const [showFullText, setShowFullText] = useState(false);
     const elementId = props.controlProps?.id ?? Ids.DefaultChatButtonId;
     const defaultRole = props.controlProps?.role ?? defaultChatButtonControlProps?.role;
     const containersDir = props.controlProps?.dir ?? defaultChatButtonControlProps?.dir;
@@ -141,11 +160,11 @@ function ChatButton(props: IChatButtonProps) {
     const hideChatSubtitle = props.controlProps?.hideChatSubtitle ?? defaultChatButtonControlProps?.hideChatSubtitle;
     const unreadMessageCount = props.controlProps?.unreadMessageCount ?? defaultChatButtonControlProps?.unreadMessageCount;
     const ariaLabelUnreadMessageString = props.controlProps?.ariaLabelUnreadMessageString ?? defaultChatButtonControlProps?.ariaLabelUnreadMessageString;
-    const canSynthesizeAriaLabel = !hideChatTextContainer
+    const usesDefaultLabels = !hideChatTextContainer
         && !props.componentOverrides?.textContainer
         && !props.componentOverrides?.title
         && !props.componentOverrides?.subtitle;
-    const synthesizedAriaLabel = canSynthesizeAriaLabel
+    const synthesizedAriaLabel = usesDefaultLabels
         ? [
             !hideNotificationBubble && hasUnreadMessages(unreadMessageCount)
                 ? `${unreadMessageCount} ${ariaLabelUnreadMessageString ?? ""}`.trim()
@@ -158,8 +177,10 @@ function ChatButton(props: IChatButtonProps) {
         ?? defaultChatButtonControlProps.ariaLabel
         ?? (synthesizedAriaLabel || undefined);
 
+    const displayFullText = showFullText && usesDefaultLabels;
     const chatButtonGroupStyles: IStackStyles = {
-        root: Object.assign({}, defaultChatButtonGeneralStyles, props.styleProps?.generalStyleProps)
+        root: Object.assign({}, defaultChatButtonGeneralStyles, props.styleProps?.generalStyleProps,
+            displayFullText && { borderRadius: "8px", contain: "layout", overflowY: "auto", overflowX: "hidden" })
     };
 
     const handleInitiateChatClick = useCallback(() => {
@@ -174,10 +195,27 @@ function ChatButton(props: IChatButtonProps) {
         }        
     }, []);
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const handleInputKeyDown = (e: any) => {
+    const revealTruncatedText = (e: React.SyntheticEvent<HTMLElement>) => {
+        if (!usesDefaultLabels || displayFullText) return;
+        const labels = e.currentTarget.querySelectorAll("label");
+        setShowFullText(Array.from(labels).some(label =>
+            (label.id === elementId + "-title" || label.id === elementId + "-subtitle") &&
+            label.scrollWidth > label.clientWidth
+        ));
+    };
+
+    const hideFullText = (e: React.SyntheticEvent<HTMLElement>) => {
+        if (displayFullText && (e.type === "keydown" || !e.currentTarget.matches(":hover, :focus-within"))) {
+            e.currentTarget.scrollTop = 0;
+            setShowFullText(false);
+        }
+    };
+
+    const handleInputKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
         if (e.code === KeyCodes.ENTER || e.code === KeyCodes.SPACE) {
             handleInitiateChatClick();
+        } else if (e.key === KeyCodes.ESCAPE) {
+            hideFullText(e);
         }
     };
 
@@ -192,10 +230,21 @@ function ChatButton(props: IChatButtonProps) {
                 role={defaultRole}
                 onClick={handleInitiateChatClick}
                 onKeyDown={handleInputKeyDown}
+                onMouseEnter={revealTruncatedText}
+                onFocus={revealTruncatedText}
+                onMouseLeave={hideFullText}
+                onBlur={hideFullText}
                 aria-label={defaultAriaLabel}>
                 {!hideChatIcon && IconContainer(props, elementId)}
                 {!hideNotificationBubble && NotificationBubble(props, elementId)}
                 {!hideChatTextContainer && TextContainer(props, elementId)}
+                {displayFullText &&
+                    <div aria-hidden="true" style={fullTextStyles}>
+                        <div style={{ margin: "auto" }}>
+                            {!hideChatTitle && <strong>{titleText}</strong>}
+                            {!hideChatSubtitle && <div>{subtitleText}</div>}
+                        </div>
+                    </div>}
             </Stack>}
         </>
     );

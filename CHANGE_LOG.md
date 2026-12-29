@@ -776,6 +776,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- [A11Y] Show the full chat button title and subtitle on hover or keyboard focus when the text is truncated.
+
 ## [1.2.1] - 2026-12-16
 
 ### Changed
