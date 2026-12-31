@@ -2,6 +2,7 @@
 
 import "@testing-library/jest-dom";
 
+import { cleanup, waitFor } from "@testing-library/react";
 import { initStartChat, prepareStartChat } from "./startChat";
 
 import { BroadcastEvent, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
@@ -9,12 +10,14 @@ import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
+import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { chatSDKStateCleanUp } from "./endChat";
-import { cleanup } from "@testing-library/react";
 import { createAdapter } from "./createAdapter";
+import { createReducer } from "../../../contexts/createReducer";
 import { getStateFromCache } from "../../../common/utils";
 import { handleStartChatError } from "./startChatErrorHandler";
+import { isCachedChatRestorable } from "./isCachedChatRestorable";
 import { updateTelemetryData } from "./updateSessionDataForTelemetry";
 
 jest.mock("../../../plugins/newMessageEventHandler", () => ({
@@ -496,6 +499,33 @@ describe("startChat - concurrent start chat protection", () => {
             expect(mockFacadeChatSDK.startChat).toHaveBeenCalledTimes(1);
         });
 
+        it("blocks competing starts throughout the hidden launcher's expired-chat fallback", async () => {
+            const lookupStarted = createDeferred();
+            const finishLookup = createDeferred();
+            const hiddenState = { ...closedState, appStates: { ...closedState.appStates, hideStartChatButton: true } };
+            const liveChatContext = { requestId: "expired", chatToken: { chatId: "old-chat" } };
+            mockFacadeChatSDK.startChat.mockRejectedValueOnce(new Error("InvalidConversation"));
+            mockHandleStartChatError.mockReturnValueOnce(ConversationState.Closed);
+            mockFacadeChatSDK.getPreChatSurvey.mockImplementationOnce(async () => {
+                lookupStarted.resolve();
+                await finishLookup.promise;
+                return "";
+            });
+
+            const restore = initStartChat(mockFacadeChatSDK, mockDispatch, mockSetAdapter, hiddenState, mockProps, { liveChatContext });
+            await lookupStarted.promise;
+            await prepareStartChat(mockProps, mockFacadeChatSDK, hiddenState, mockDispatch, mockSetAdapter);
+            const competingStart = await initStartChat(mockFacadeChatSDK, mockDispatch, mockSetAdapter, hiddenState, mockProps);
+            finishLookup.resolve();
+
+            await expect(restore).resolves.toBe(true);
+            expect(mockFacadeChatSDK.getPreChatSurvey).toHaveBeenCalledTimes(1);
+            expect(competingStart).toBe(false);
+            expect(mockFacadeChatSDK.startChat).toHaveBeenCalledTimes(2);
+            expect(mockFacadeChatSDK.startChat).toHaveBeenLastCalledWith(expect.not.objectContaining({ liveChatContext }));
+            expect(countRejections()).toBe(2);
+        });
+
         it("should still let prepareStartChat run its own nested initStartChat", async () => {
             await prepareStartChat(mockProps, mockFacadeChatSDK, closedState, mockDispatch, mockSetAdapter);
 
@@ -614,6 +644,78 @@ describe("startChat - concurrent start chat protection", () => {
 
             startChat.resolve();
             await expect(first).resolves.toBe(true);
+        });
+    });
+
+    // A restore that failed on the conversation details lookup persists Error plus the failure type. The
+    // conversation can still be live, so the next load must try to reconnect to it instead of starting a new chat.
+    describe("restore after a conversation details lookup failure", () => {
+        const liveChatContext = { requestId: "request-id", chatToken: { chatId: "chat-id" } };
+        const cachedState = (conversationState: ConversationState, startChatFailureType: StartChatFailureType) => ({
+            ...closedState,
+            appStates: { ...closedState.appStates, conversationState },
+            domainStates: { ...closedState.domainStates, liveChatContext, startChatFailureType }
+        });
+
+        it("should reconnect to the cached chat", async () => {
+            mockGetStateFromCache.mockImplementation(() => cachedState(ConversationState.Error, StartChatFailureType.ConversationDetailsRetrievalFailure));
+
+            await prepareStartChat(mockProps, mockFacadeChatSDK, closedState, mockDispatch, mockSetAdapter);
+
+            expect(mockFacadeChatSDK.startChat).toHaveBeenCalledTimes(1);
+            expect(mockFacadeChatSDK.startChat).toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
+        });
+
+        it("keeps a retry from another tab restorable until the adapter is ready", async () => {
+            const failed = cachedState(ConversationState.Error, StartChatFailureType.ConversationDetailsRetrievalFailure);
+            failed.appStates.isUserAuthenticated = true;
+            mockGetStateFromCache.mockReturnValue(failed);
+            const reducer = createReducer();
+            let local = closedState;
+            mockDispatch.mockImplementation(action => { local = reducer(local, action); });
+            const adapter = createDeferred();
+            mockCreateAdapter.mockImplementationOnce(async () => {
+                await adapter.promise;
+                return { activity$: { subscribe: jest.fn() } };
+            });
+            const retry = prepareStartChat(mockProps, mockFacadeChatSDK, closedState, mockDispatch, mockSetAdapter);
+            await waitFor(() => expect(mockCreateAdapter).toHaveBeenCalled());
+            const pending = local;
+            adapter.resolve();
+            await retry;
+
+            expect(isCachedChatRestorable(pending)).toBe(true);
+            expect(pending.domainStates.liveChatContext).toEqual(liveChatContext);
+            expect(pending.appStates.isUserAuthenticated).toBe(true);
+            expect(local.appStates.conversationState).toBe(ConversationState.Active);
+            expect(local.domainStates.startChatFailureType).toBe(StartChatFailureType.Generic);
+        });
+
+        // initStartChat replays the persisted state after the success dispatches, so replaying the cached
+        // failure would show the error pane over a chat that reconnected.
+        it("should end Active without the cached failure after the reconnect succeeds", async () => {
+            const currentToken = { chatId: "chat-id", visitorId: "visitor-id" };
+            mockFacadeChatSDK.getChatToken.mockResolvedValue(currentToken);
+            const failedState = cachedState(ConversationState.Error, StartChatFailureType.ConversationDetailsRetrievalFailure);
+            mockGetStateFromCache.mockImplementation(() => ({ ...failedState, appStates: { ...failedState.appStates, startChatFailed: true } }));
+
+            await prepareStartChat(mockProps, mockFacadeChatSDK, closedState, mockDispatch, mockSetAdapter);
+
+            const replayed = mockDispatch.mock.calls.map(([action]) => action).filter(action => action.type === LiveChatWidgetActionType.SET_WIDGET_STATE);
+            expect(replayed).toHaveLength(1);
+            expect(replayed[0].payload.appStates.conversationState).toBe(ConversationState.Active);
+            expect(replayed[0].payload.appStates.startChatFailed).toBe(false);
+            expect(replayed[0].payload.domainStates.startChatFailureType).toBe(StartChatFailureType.Generic);
+            expect(replayed[0].payload.domainStates.chatToken).toEqual(currentToken);
+            expect(replayed[0].payload.domainStates.liveChatContext).toBe(liveChatContext);
+        });
+
+        it("should not reconnect to a cached chat that failed for another reason", async () => {
+            mockGetStateFromCache.mockImplementation(() => cachedState(ConversationState.Error, StartChatFailureType.Generic));
+
+            await prepareStartChat(mockProps, mockFacadeChatSDK, closedState, mockDispatch, mockSetAdapter);
+
+            expect(mockFacadeChatSDK.startChat).not.toHaveBeenCalledWith(expect.objectContaining({ liveChatContext }));
         });
     });
 });

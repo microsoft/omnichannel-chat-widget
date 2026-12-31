@@ -3,10 +3,12 @@ import "@testing-library/jest-dom";
 
 import * as utils from "../../common/utils";
 
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 
+import { ConversationState } from "../../contexts/common/ConversationState";
 import { PreChatSurveyPaneStateful } from "./PreChatSurveyPaneStateful";
 import React from "react";
+import { StartChatFailureType } from "../../contexts/common/StartChatFailureType";
 
 /**
  * Verifies the focus-capture wrapper around <PreChatSurveyPane> fills the
@@ -29,7 +31,9 @@ jest.mock("@microsoft/omnichannel-chat-components", () => ({
         getMessageByEventName: jest.fn(() => ({ subscribe: () => ({ unsubscribe: jest.fn() }) }))
     },
     PreChatSurveyPane: (props: any) => (
-        <div id={props.controlProps?.id} data-testid="prechat-pane" />
+        <div id={props.controlProps?.id} data-testid="prechat-pane">
+            <button onClick={() => props.controlProps.onSubmit([])}>Submit</button>
+        </div>
     )
 }));
 
@@ -49,7 +53,7 @@ const buildState = () => ({
     }
 });
 
-describe("PreChatSurveyPaneStateful — focus-capture wrapper sizing", () => {
+describe("PreChatSurveyPaneStateful", () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockState.current = buildState();
@@ -58,12 +62,28 @@ describe("PreChatSurveyPaneStateful — focus-capture wrapper sizing", () => {
         jest.spyOn(utils, "parseAdaptiveCardPayload").mockReturnValue({} as any);
         jest.spyOn(utils, "getStateFromCache").mockReturnValue(undefined as any);
         jest.spyOn(utils, "extractPreChatSurveyResponseValues").mockReturnValue([] as any);
-        jest.spyOn(utils, "isUndefinedOrEmpty").mockReturnValue(true);
         jest.spyOn(utils, "getWidgetCacheId").mockReturnValue("cache-id");
     });
 
     afterEach(() => {
         cleanup();
+        jest.restoreAllMocks();
+    });
+
+    it("resumes a chat that failed a lookup in another tab instead of starting a duplicate", () => {
+        const liveChatContext = { requestId: "saved-request" };
+        const saved = {
+            appStates: { conversationState: ConversationState.Error, startChatFailed: true },
+            domainStates: { liveChatContext, startChatFailureType: StartChatFailureType.ConversationDetailsRetrievalFailure }
+        };
+        mockState.current.appStates.hideStartChatButton = false;
+        jest.mocked(utils.getStateFromCache).mockReturnValue(saved);
+        const initStartChat = jest.fn();
+        const { getByRole } = render(<PreChatSurveyPaneStateful surveyProps={{}} initStartChat={initStartChat} />);
+
+        fireEvent.click(getByRole("button", { name: "Submit" }));
+
+        expect(initStartChat).toHaveBeenCalledWith({ liveChatContext }, saved);
     });
 
     it("focus-capture wrapper fills remaining space via flex without clipping the header (Bug 6525143 / Bug 6423684)", () => {

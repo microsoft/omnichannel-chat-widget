@@ -544,23 +544,25 @@ const reducer = (state: ILiveChatWidgetContext, action: ILiveChatWidgetAction): 
                 }
             };
 
-        case LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT:
-            inMemory = {
-                ...inMemory,
-                domainStates: {
-                    ...inMemory.domainStates,
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    liveChatContext: action.payload as any
-                }
+        case LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT: {
+            // The retry marker and authentication flag belong to the saved chat.
+            const updateContext = (current: ILiveChatWidgetContext) => {
+                const { appStates, domainStates } = current;
+                const clearing = !action.payload && !!domainStates.liveChatContext;
+                return {
+                    ...current,
+                    appStates: clearing ? { ...appStates, isUserAuthenticated: false } : appStates,
+                    domainStates: {
+                        ...domainStates,
+                        liveChatContext: action.payload,
+                        startChatFailureType: !action.payload && domainStates.startChatFailureType === StartChatFailureType.ConversationDetailsRetrievalFailure
+                            ? StartChatFailureType.Generic : domainStates.startChatFailureType
+                    }
+                };
             };
-            return {
-                ...state,
-                domainStates: {
-                    ...state.domainStates,
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    liveChatContext: action.payload as any
-                }
-            };
+            inMemory = updateContext(inMemory);
+            return updateContext(state);
+        }
 
         case LiveChatWidgetActionType.SET_WIDGET_STATE:
             inMemory = {

@@ -1,7 +1,7 @@
 import { HtmlAttributeNames, Regex } from "../../common/Constants";
 import { ConversationStage, LogLevel, TelemetryEvent } from "../../common/telemetry/TelemetryConstants";
 import React, { Dispatch, FocusEvent, useEffect, useRef, useState } from "react";
-import { createTimer, extractPreChatSurveyResponseValues, findAllFocusableElement, getStateFromCache, getWidgetCacheId, isUndefinedOrEmpty, parseAdaptiveCardPayload } from "../../common/utils";
+import { createTimer, extractPreChatSurveyResponseValues, findAllFocusableElement, getStateFromCache, getWidgetCacheId, parseAdaptiveCardPayload } from "../../common/utils";
 
 import { ConversationState } from "../../contexts/common/ConversationState";
 import { ILiveChatWidgetAction } from "../../contexts/common/ILiveChatWidgetAction";
@@ -18,6 +18,7 @@ import StartChatOptionalParams from "@microsoft/omnichannel-chat-sdk/lib/core/St
 import { TelemetryHelper } from "../../common/telemetry/TelemetryHelper";
 import { defaultGeneralPreChatSurveyPaneStyleProps } from "./common/defaultStyles/defaultGeneralPreChatSurveyPaneStyleProps";
 import { defaultPreChatSurveyLocalizedTexts } from "./common/defaultProps/defaultPreChatSurveyLocalizedTexts";
+import { isCachedChatRestorable } from "../livechatwidget/common/isCachedChatRestorable";
 import useChatContextStore from "../../hooks/useChatContextStore";
 
 declare global {
@@ -134,11 +135,7 @@ export const PreChatSurveyPaneStateful = (props: IPreChatSurveyPaneStatefulParam
                 const persistedState = getStateFromCache(widgetInstanceId);
                 let optionalParams: StartChatOptionalParams = {};
 
-                //Connect to Active chats and chat is not popout
-                if (persistedState &&
-                    !isUndefinedOrEmpty(persistedState?.domainStates?.liveChatContext) &&
-                    persistedState?.appStates?.conversationState === ConversationState.Active &&
-                    state?.appStates?.hideStartChatButton === false) {
+                if (persistedState && isCachedChatRestorable(persistedState) && state?.appStates?.hideStartChatButton === false) {
                     optionalParams = { liveChatContext: persistedState?.domainStates?.liveChatContext };
 
                     await initStartChat(optionalParams, persistedState);

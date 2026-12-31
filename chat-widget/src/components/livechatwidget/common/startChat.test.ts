@@ -2,7 +2,7 @@
 
 import "@testing-library/jest-dom";
 
-import { initStartChat } from "./startChat";
+import { checkIfConversationStillValid, initStartChat } from "./startChat";
 
 import { ActivityStreamHandler } from "./ActivityStreamHandler";
 import { ConversationState } from "../../../contexts/common/ConversationState";
@@ -12,7 +12,9 @@ import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { cleanup } from "@testing-library/react";
 import { createAdapter } from "./createAdapter";
 import { createOnNewAdapterActivityHandler } from "../../../plugins/newMessageEventHandler";
+import { getConversationDetailsCall } from "../../../common/utils";
 import { handleStartChatError } from "./startChatErrorHandler";
+import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 
 // Mock dependencies
 jest.mock("../../../plugins/newMessageEventHandler");
@@ -39,7 +41,8 @@ jest.mock("../../../common/utils", () => ({
     createTimer: jest.fn(() => ({ start: jest.fn(), stop: jest.fn() })),
     getWidgetCacheIdfromProps: jest.fn(() => "test-widget-id"),
     getStateFromCache: jest.fn(() => null),
-    checkContactIdError: jest.fn()
+    checkContactIdError: jest.fn(),
+    getConversationDetailsCall: jest.fn()
 }));
 
 jest.mock("../../../firstresponselatency/FirstMessageTrackerFromBot", () => ({
@@ -651,5 +654,67 @@ describe("startChat - startTime timing validation tests", () => {
             // wasAuthenticated=false since isUserAuthenticated is false
             expect(startChatParams.wasAuthenticated).toBe(false);
         });
+    });
+});
+
+describe("checkIfConversationStillValid - restore pre-check", () => {
+    const savedContext = { requestId: "saved-request-id", chatToken: { chatId: "chat-id" } };
+    const buildState = (liveChatContext: any) => ({ domainStates: { liveChatContext } }) as any;
+    const buildFacade = () => {
+        const chatSDK: any = { requestId: "current-request-id" };
+        return { getChatSDK: () => chatSDK } as any;
+    };
+    const mockGetConversationDetailsCall = getConversationDetailsCall as jest.MockedFunction<typeof getConversationDetailsCall>;
+    const clearsContext = (dispatch: jest.Mock) => dispatch.mock.calls.some(([action]) =>
+        action.type === LiveChatWidgetActionType.SET_LIVE_CHAT_CONTEXT && action.payload === undefined);
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+    });
+
+    // A failed public lookup returns {} or undefined. That does not prove the chat ended,
+    // so the saved chat must reach SDK startChat, which can tell a 404 from a transient failure.
+    it.each([
+        ["an empty result", {}],
+        ["an undefined result", undefined],
+        ["a result without a state", { conversationId: "c1" }]
+    ])("keeps the saved chat context for %s", async (_label, details) => {
+        mockGetConversationDetailsCall.mockResolvedValue(details as any);
+        const dispatch = jest.fn();
+
+        const isValid = await checkIfConversationStillValid(buildFacade(), dispatch, buildState(savedContext));
+
+        expect(isValid).toBe(true);
+        expect(clearsContext(dispatch)).toBe(false);
+    });
+
+    it.each(["Closed", "WrapUp"])("clears the saved chat context when the conversation is %s", async (state) => {
+        mockGetConversationDetailsCall.mockResolvedValue({ state } as any);
+        const dispatch = jest.fn();
+        const facade = buildFacade();
+
+        const isValid = await checkIfConversationStillValid(facade, dispatch, buildState(savedContext));
+
+        expect(isValid).toBe(false);
+        expect(clearsContext(dispatch)).toBe(true);
+    });
+
+    it("returns true for an active conversation", async () => {
+        mockGetConversationDetailsCall.mockResolvedValue({ state: "Active" } as any);
+        const dispatch = jest.fn();
+
+        const isValid = await checkIfConversationStillValid(buildFacade(), dispatch, buildState(savedContext));
+
+        expect(isValid).toBe(true);
+        expect(clearsContext(dispatch)).toBe(false);
+    });
+
+    it.each([undefined, {}])("keeps the existing result for an empty lookup without a saved chat context (%p)", async context => {
+        mockGetConversationDetailsCall.mockResolvedValue({} as any);
+        const dispatch = jest.fn();
+
+        const isValid = await checkIfConversationStillValid(buildFacade(), dispatch, buildState(context));
+
+        expect(isValid).toBe(false);
     });
 });

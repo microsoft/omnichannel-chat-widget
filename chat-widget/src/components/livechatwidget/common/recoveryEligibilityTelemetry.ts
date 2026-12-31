@@ -2,13 +2,15 @@ import { ConversationState } from "../../../contexts/common/ConversationState";
 import { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { LogLevel, TelemetryEvent } from "../../../common/telemetry/TelemetryConstants";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
+import { isCachedChatRestorable } from "./isCachedChatRestorable";
 import { isUndefinedOrEmpty } from "../../../common/utils";
 
 export enum RecoveryEligibilityReason {
     ReconnectIdPresent = "ReconnectIdPresent",
     ActiveContextPresent = "ActiveContextPresent",
     MissingContext = "MissingContext",
-    CachedContextNonActive = "CachedContextNonActive"
+    CachedContextNonActive = "CachedContextNonActive",
+    RetrievalFailureContextPresent = "RetrievalFailureContextPresent"
 }
 
 export interface RecoveryEligibilityTelemetryProperties {
@@ -54,7 +56,9 @@ export const getRecoveryEligibilityTelemetryProperties = (
     } else if (!hasLiveChatContext) {
         reason = RecoveryEligibilityReason.MissingContext;
     } else if (state.appStates?.conversationState !== ConversationState.Active) {
-        reason = RecoveryEligibilityReason.CachedContextNonActive;
+        reason = isCachedChatRestorable(state)
+            ? RecoveryEligibilityReason.RetrievalFailureContextPresent
+            : RecoveryEligibilityReason.CachedContextNonActive;
     }
 
     return {

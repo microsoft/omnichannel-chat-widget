@@ -12,6 +12,7 @@ import { registerBroadcastServiceForStorage } from "../../../common/storage/defa
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
 import { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
+import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { createReducer } from "../../../contexts/createReducer";
 import { initStartChat } from "./startChat";
 import { useChatTokenRenewal } from "./useChatTokenRenewal";
@@ -66,16 +67,22 @@ describe("saved-chat start with a renewal notification", () => {
         jest.clearAllMocks();
     });
 
-    it.each([false, true])("persists the renewed context after the real restore sequence (separate renders: %s)", async separateRenders => {
-        const id = `restore-${separateRenders}`;
+    it.each([
+        { separateRenders: false, retry: false },
+        { separateRenders: true, retry: false },
+        { separateRenders: false, retry: true },
+        { separateRenders: true, retry: true }
+    ])("persists the renewed context after restore (separate renders: $separateRenders, lookup retry: $retry)", async ({ separateRenders, retry }) => {
+        const id = `restore-${separateRenders}-${retry}`;
         const renewedToken = { chatId: "chat", requestId: "request", token: "renewed" };
         const context = { requestId: "request", sessionId: "session", chatToken: renewedToken };
         const saved = {
-            appStates: { conversationState: ConversationState.Active, conversationEndedBy: ConversationEndEntity.NotSet },
+            appStates: { conversationState: retry ? ConversationState.Error : ConversationState.Active, conversationEndedBy: ConversationEndEntity.NotSet },
             domainStates: {
                 customContext: { source: "restore-test" },
                 liveChatContext: { ...context, chatToken: { ...renewedToken, token: "old" } },
-                chatToken: { ...renewedToken, token: "old" }
+                chatToken: retry ? undefined : { ...renewedToken, token: "old" },
+                startChatFailureType: retry ? StartChatFailureType.ConversationDetailsRetrievalFailure : StartChatFailureType.Generic
             }
         } as unknown as ILiveChatWidgetContext;
         const initial = {

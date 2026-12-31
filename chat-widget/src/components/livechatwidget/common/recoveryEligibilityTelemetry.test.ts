@@ -1,5 +1,6 @@
 import { ConversationState } from "../../../contexts/common/ConversationState";
 import { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
+import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import {
     RecoveryEligibilityReason,
     getRecoveryEligibilityTelemetryProperties,
@@ -38,6 +39,17 @@ describe("getRecoveryEligibilityTelemetryProperties", () => {
             });
         }
     );
+
+    it("reports a cached context whose restore failed on the conversation details lookup as restorable", () => {
+        const state = createState(ConversationState.Error, { requestId: "request-id" });
+        state.domainStates.startChatFailureType = StartChatFailureType.ConversationDetailsRetrievalFailure;
+
+        expect(getRecoveryEligibilityTelemetryProperties(state, true)).toMatchObject({
+            conversationState: "Error",
+            eligible: true,
+            reason: RecoveryEligibilityReason.RetrievalFailureContextPresent
+        });
+    });
 
     it("reports the existing Active cached-context path", () => {
         expect(getRecoveryEligibilityTelemetryProperties(

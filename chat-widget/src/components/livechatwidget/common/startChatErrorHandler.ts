@@ -8,12 +8,14 @@ import { DataStoreManager } from "../../../common/contextDataStore/DataStoreMana
 import { Dispatch } from "react";
 import { FacadeChatSDK } from "../../../common/facades/FacadeChatSDK";
 import { ILiveChatWidgetAction } from "../../../contexts/common/ILiveChatWidgetAction";
+import type { ILiveChatWidgetContext } from "../../../contexts/common/ILiveChatWidgetContext";
 import { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
 import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidgetActionType";
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { TelemetryHelper } from "../../../common/telemetry/TelemetryHelper";
 import { TelemetryTimers } from "../../../common/telemetry/TelemetryManager";
 import { getWidgetCacheIdfromProps } from "../../../common/utils";
+import { preserveLookupRetry } from "./isCachedChatRestorable";
 
 // Helper function to check if error is authentication-related
 const isAuthenticationError = (errorMessage: string): boolean => {
@@ -24,7 +26,14 @@ const isAuthenticationError = (errorMessage: string): boolean => {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any, isStartChatSuccessful: boolean) => {
+export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, facadeChatSDK: FacadeChatSDK, props: ILiveChatWidgetProps | undefined, ex: any, isStartChatSuccessful: boolean, persistedState?: ILiveChatWidgetContext, retryingLookup = false): ConversationState | undefined => {
+    if ((retryingLookup || persistedState?.domainStates.liveChatContext) &&
+        !(ex instanceof ChatSDKError && ex.message === ChatSDKErrorName.ConversationDetailsRetrievalFailure)) {
+        if (retryingLookup) {
+            dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Generic });
+        }
+        dispatch({ type: LiveChatWidgetActionType.SET_USER_AUTHENTICATED, payload: false });
+    }
     if (!ex) {
         logWidgetLoadFailed();
         return;
@@ -62,10 +71,16 @@ export const handleStartChatError = (dispatch: Dispatch<ILiveChatWidgetAction>, 
                 dispatch({ type: LiveChatWidgetActionType.SET_START_CHAT_FAILURE_TYPE, payload: StartChatFailureType.Unauthorized });
                 logWidgetLoadCompleteWithError(ex);
                 break;
+            case ChatSDKErrorName.ConversationDetailsRetrievalFailure:
+                if (!retryingLookup) {
+                    preserveLookupRetry(dispatch, persistedState);
+                }
+                logWidgetLoadFailed(ex);
+                break;
             case ChatSDKErrorName.InvalidConversation:
             case ChatSDKErrorName.ClosedConversation:
                 handleInvalidOrClosedConversation(dispatch, facadeChatSDK, props, ex);
-                return;
+                return ConversationState.Closed;
             default:
                 logWidgetLoadFailed(ex);
         }
