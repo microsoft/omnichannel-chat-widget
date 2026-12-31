@@ -1,5 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Subject } from "rxjs";
+import { takeUntil } from "rxjs/operators";
 import { BroadcastService } from "@microsoft/omnichannel-chat-components";
 import { ChatSDKError, ChatSDKErrorName, OmnichannelChatSDK } from "@microsoft/omnichannel-chat-sdk";
 import LiveChatVersion from "@microsoft/omnichannel-chat-sdk/lib/core/LiveChatVersion";
@@ -19,6 +21,7 @@ import { LiveChatWidgetActionType } from "../../../contexts/common/LiveChatWidge
 import { StartChatFailureType } from "../../../contexts/common/StartChatFailureType";
 import { createReducer } from "../../../contexts/createReducer";
 import { getLiveChatWidgetContextInitialState } from "../../../contexts/common/LiveChatWidgetContextInitialState";
+import AudioNotificationStateful from "../../footerstateful/audionotificationstateful/AudioNotificationStateful";
 import * as adapter from "../common/createAdapter";
 import { isCachedChatRestorable } from "../common/isCachedChatRestorable";
 import type { ILiveChatWidgetProps } from "../interfaces/ILiveChatWidgetProps";
@@ -185,7 +188,7 @@ async function beginAuthRestore(conversationState: ConversationState, options: {
     }
     jest.spyOn(chatSDK, "getCurrentLiveChatContext").mockResolvedValue(freshContext);
     jest.spyOn(chatSDK, "getLiveChatConfig").mockResolvedValue(chatConfig);
-    jest.spyOn(chatSDK, "onNewMessage").mockResolvedValue(undefined);
+    const onNewMessage = jest.spyOn(chatSDK, "onNewMessage").mockResolvedValue(undefined);
     jest.spyOn(chatSDK, "onAgentEndSession").mockResolvedValue(undefined);
     let finishAdapter!: () => void;
     const create = jest.spyOn(adapter, "createAdapter").mockImplementation(() =>
@@ -193,7 +196,7 @@ async function beginAuthRestore(conversationState: ConversationState, options: {
     const Widget = restoreWidget(props, facade);
     let deliverAuth!: () => void;
     let latest = initial;
-    jest.spyOn(BroadcastService, "postMessage").mockImplementation(event => {
+    const broadcast = jest.spyOn(BroadcastService, "postMessage").mockImplementation(event => {
         if (event.eventName === BroadcastEvent.MidConversationAuthSucceeded || event.eventName === BroadcastEvent.MidConversationAuthReset) {
             deliverAuth = () => BroadcastService.getAnyMessage().next(event);
         } else {
@@ -233,8 +236,49 @@ async function beginAuthRestore(conversationState: ConversationState, options: {
         expect(restored.appStates.conversationState).toBe(ended ? ConversationState.InActive : ConversationState.Active);
         return restored.domainStates.liveChatContext;
     };
-    return { chatSDK, getToken, authenticate, liveChatContext, freshContext, transition, deliver: () => act(deliverAuth), replay, expectAuth };
+    return {
+        chatSDK, getToken, authenticate, liveChatContext, freshContext, transition, deliver: () => act(deliverAuth),
+        replay, expectAuth, onNewMessage, broadcast, cacheId
+    };
 }
+
+it("keeps edits silent after an authenticated retry and notifies once for the next agent message", async () => {
+    const restore = await beginAuthRestore(ConversationState.Error);
+    restore.deliver();
+    expect(await restore.replay()).toEqual(restore.liveChatContext);
+    restore.expectAuth(true);
+    await waitFor(() => expect(restore.onNewMessage).toHaveBeenCalledTimes(1));
+    const receive = restore.onNewMessage.mock.calls[0][0];
+    act(() => BroadcastService.getAnyMessage().next({ eventName: BroadcastEvent.SyncMinimize, payload: { minimized: true } }));
+    const unread = () => getStateFromCache(restore.cacheId).appStates.unreadMessageCount;
+    expect(unread()).toBe(0);
+
+    const play = jest.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    // Limit the audio component's subscription to this test's broadcast stream.
+    const stop = new Subject<void>();
+    const listen = BroadcastService.getMessageByEventName;
+    jest.spyOn(BroadcastService, "getMessageByEventName").mockImplementationOnce(name => listen(name).pipe(takeUntil(stop)));
+    const notifications = () => restore.broadcast.mock.calls.filter(([event]) => event.eventName === BroadcastEvent.NewMessageNotification);
+    try {
+        render(<AudioNotificationStateful isAudioMuted={false} />);
+        restore.broadcast.mockClear();
+        for (const role of [Role.User, Role.Agent] as const) {
+            act(() => { receive(message(role, true)); });
+            expect(unread()).toBe(0);
+            expect(restore.broadcast).not.toHaveBeenCalledWith(expect.objectContaining({ eventName: BroadcastEvent.UnreadMessageCount }));
+            expect(notifications()).toHaveLength(0);
+            expect(play).not.toHaveBeenCalled();
+        }
+        act(() => { receive(message(Role.Agent, false)); });
+        expect(unread()).toBe(1);
+        expect(restore.broadcast).toHaveBeenCalledWith(expect.objectContaining({ eventName: BroadcastEvent.UnreadMessageCount, payload: "1" }));
+        expect(notifications()).toHaveLength(1);
+        expect(play).toHaveBeenCalledTimes(1);
+        restore.expectAuth(true);
+    } finally {
+        stop.next();
+    }
+});
 
 it.each([ConversationState.Active, ConversationState.Error, ConversationState.Loading].flatMap(conversationState =>
     [true, false].map(beforeReplay => ({ conversationState, beforeReplay }))
@@ -300,6 +344,18 @@ it.each([false, true])("replays the saved flag without a same-chat transition (c
     const restore = await beginAuthRestore(ConversationState.Active, { cachedAuth, localAuth: !cachedAuth });
     restore.expectAuth(cachedAuth);
     restore.transition(!cachedAuth, "other");
+    expect(await restore.replay()).toEqual(restore.liveChatContext);
+    restore.expectAuth(cachedAuth);
+});
+
+it.each([false, true])("ignores a reconnect broadcast without a request ID during restore (cached: %s)", async cachedAuth => {
+    const restore = await beginAuthRestore(ConversationState.Active, { cachedAuth, localAuth: !cachedAuth });
+    restore.expectAuth(cachedAuth);
+    act(() => BroadcastService.getAnyMessage().next({
+        eventName: cachedAuth ? BroadcastEvent.MidConversationAuthReset : BroadcastEvent.MidConversationAuthSucceeded,
+        payload: { isAuthenticated: !cachedAuth, isStartChatComplete: true, isReconnect: true }
+    }));
+    restore.expectAuth(cachedAuth);
     expect(await restore.replay()).toEqual(restore.liveChatContext);
     restore.expectAuth(cachedAuth);
 });
